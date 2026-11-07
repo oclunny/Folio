@@ -50,5 +50,7 @@ class ImagePreviewTests(unittest.TestCase):
             self.app.processEvents()
             viewer = window.image_preview
             self.assertTrue(viewer.canvas.rect().contains(viewer.canvas.image_rect().toAlignedRect()))
+            while window.tabs.count() > 1:
+                window.close_tab(0)
             window.close_file()
             self.assertTrue(viewer.canvas.pixmap.isNull())

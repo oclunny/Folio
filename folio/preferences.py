@@ -2,9 +2,10 @@
 from PySide6.QtCore import Qt, QByteArray, QBuffer, QIODevice
 from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor, QImageReader
 from PySide6.QtWidgets import (QDialog, QWidget, QHBoxLayout, QVBoxLayout, QLabel,
-    QListWidget, QStackedWidget, QLineEdit, QPushButton, QComboBox, QSpinBox,
-    QCheckBox, QFormLayout, QDialogButtonBox, QFileDialog, QMessageBox)
+    QListWidget, QStackedWidget, QLineEdit, QPushButton, QFormLayout, QMessageBox)
 from .themes import THEMES, apply_theme
+from .file_picker import FilePicker as QFileDialog
+from .keybinds import KeybindPanel, load_bindings
 from .controls import Stepper, Toggle, OptionCombo
 from .icons import APP_ICONS, app_icon, app_icon_name
 
@@ -49,11 +50,16 @@ class Preferences(QDialog):
         title = QLabel('Make Folio yours')
         title.setObjectName('title')
         root.addWidget(title)
+        autosave = QLabel('Changes save automatically.')
+        autosave.setObjectName('muted')
+        root.addWidget(autosave)
         body = QHBoxLayout()
         root.addLayout(body, 1)
         nav = QListWidget()
+        self.navigation = nav
         nav.setFixedWidth(155)
-        nav.addItems(['Profile', 'Appearance', 'Editor', 'Vault & privacy'])
+        nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        nav.addItems(['Profile', 'Appearance', 'Editor', 'Vault & privacy', 'Keyboard shortcuts'])
         body.addWidget(nav)
         pages = QStackedWidget()
         body.addWidget(pages, 1)
@@ -106,12 +112,11 @@ class Preferences(QDialog):
         profile.addStretch()
         self.update_photo()
 
-        appearance = page('Set the mood', 'Preview a palette instantly. Save to keep your changes.')
+        appearance = page('Set the mood', 'Choose a palette and app icon.')
         self.theme = OptionCombo()
         self.theme.addItems(THEMES)
         self.theme.setCurrentText(window.theme)
-        self.theme.currentTextChanged.connect(lambda name: apply_theme(window.app, name))
-        self.theme.currentTextChanged.connect(lambda _: window.refresh_icons())
+        self.theme.currentTextChanged.connect(self.save_theme)
         appearance.addWidget(QLabel('Color theme'))
         appearance.addWidget(self.theme)
         appearance.addWidget(QLabel('Application icon'))
@@ -123,10 +128,10 @@ class Preferences(QDialog):
         for name in APP_ICONS:
             self.app_icon.addItem(app_icon(name), name)
         self.app_icon.setCurrentText(app_icon_name(settings.value('appearance/icon', 'Editorial')))
-        self.app_icon.currentTextChanged.connect(self.preview_icon)
+        self.app_icon.currentTextChanged.connect(self.save_app_icon)
         icon_row.addWidget(self.app_icon, 1)
         appearance.addLayout(icon_row)
-        self.preview_icon(self.app_icon.currentText())
+        self.icon_preview.setPixmap(app_icon(self.app_icon.currentText()).pixmap(64, 64))
         self.preview = Toggle('Show note preview beside the editor')
         self.preview.setChecked(settings.value('editor/preview', True, type=bool))
         appearance.addWidget(self.preview)
@@ -164,6 +169,9 @@ class Preferences(QDialog):
         refresh.setEnabled(window.vault is not None)
         workspace_actions.addWidget(refresh)
         vault.addLayout(workspace_actions)
+        open_file = QPushButton('Open file…' + (' · '+window.shortcut_label('open_file') if window.shortcut_label('open_file') else ''))
+        open_file.clicked.connect(self.open_file)
+        vault.addWidget(open_file)
         open_folder = QPushButton('Show vault in file manager')
         open_folder.setEnabled(window.vault is not None)
         open_folder.clicked.connect(window.show_vault_folder)
@@ -171,16 +179,36 @@ class Preferences(QDialog):
         self.restore = Toggle('Reopen your vaults when Folio starts')
         self.restore.setChecked(settings.value('vault/restore', True, type=bool))
         vault.addWidget(self.restore)
+        self.restore_session = Toggle('Restore open tabs when Folio starts')
+        self.restore_session.setChecked(settings.value('session/restore', False, type=bool))
+        self.restore_session.setToolTip('Restore tabs and their positions in vaults reopened at startup.')
+        vault.addWidget(self.restore_session)
         info = QLabel('No account required. No uploads or telemetry.\n\nYour profile is personal to this device and is not shared with other people or added to your notes.')
         info.setWordWrap(True)
         info.setObjectName('muted')
         vault.addWidget(info)
         vault.addStretch()
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Save).setObjectName('primary')
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        shortcuts = page('Keyboard shortcuts', 'Click a shortcut and press your keys. Clear it to disable it. Resolve any conflicts to apply your changes.')
+        self.keybinds = KeybindPanel(load_bindings(settings))
+        shortcuts.addWidget(self.keybinds, 1)
+        for editor in self.keybinds.editors.values():
+            editor.keySequenceChanged.connect(self.save_keybinds)
+
+        self.name.editingFinished.connect(self.save_profile_text)
+        self.bio.editingFinished.connect(self.save_profile_text)
+        for key, signal in [
+            ('editor/preview', self.preview.toggled),
+            ('editor/size', self.size.valueChanged),
+            ('editor/delay', self.delay.valueChanged),
+            ('editor/wrap', self.wrap.toggled),
+            ('vault/restore', self.restore.toggled),
+            ('session/restore', self.restore_session.toggled),
+        ]:
+            signal.connect(lambda value, setting=key: self.save_setting(setting, value))
+
+    def open_file(self):
+        self.accept()
+        self.window.choose_file()
 
     def close_selected_vault(self):
         self.accept()
@@ -190,10 +218,32 @@ class Preferences(QDialog):
         self.accept()
         self.window.choose_vault()
 
-    def preview_icon(self, name):
-        icon = app_icon(name)
-        self.icon_preview.setPixmap(icon.pixmap(64, 64))
-        self.window.app.setWindowIcon(icon)
+    def save_setting(self, key, value):
+        self.window.settings.setValue(key, value)
+        self.window.apply_preferences()
+
+    def save_theme(self, name):
+        self.window.theme = apply_theme(self.window.app, name)
+        self.save_setting('theme', self.window.theme)
+
+    def save_profile_text(self):
+        settings = self.window.settings
+        name, bio = self.name.text().strip(), self.bio.text().strip()
+        if (name, bio) != (settings.value('profile/name', ''), settings.value('profile/bio', '')):
+            settings.setValue('profile/name', name)
+            self.save_setting('profile/bio', bio)
+
+    def save_keybinds(self, *_):
+        if self.keybinds.check():
+            for key, binding in self.keybinds.values().items():
+                self.window.settings.setValue('shortcuts/'+key, binding)
+            self.window.apply_shortcuts()
+
+    def save_app_icon(self, name):
+        self.window.settings.setValue('appearance/icon', name)
+        self.window.settings.sync()
+        self.icon_preview.setPixmap(app_icon(name).pixmap(64, 64))
+        self.window.apply_app_icon(name)
 
     def update_photo(self):
         self.picture.setPixmap(avatar(self.photo, self.name.text(), 80))
@@ -201,10 +251,12 @@ class Preferences(QDialog):
     def remove_photo(self):
         self.photo = ''
         self.update_photo()
+        self.save_setting('profile/photo', self.photo)
 
     def clear_profile(self):
         self.name.clear()
         self.bio.clear()
+        self.save_profile_text()
         self.remove_photo()
 
     def choose_photo(self):
@@ -232,25 +284,12 @@ class Preferences(QDialog):
         buffer.close()
         self.photo = bytes(data.toBase64()).decode()
         self.update_photo()
+        self.save_setting('profile/photo', self.photo)
         return True
 
-    def accept(self):
-        values = {
-            'appearance/icon': self.app_icon.currentText(),
-            'theme': self.theme.currentText(), 'profile/name': self.name.text().strip(),
-            'profile/bio': self.bio.text().strip(), 'profile/photo': self.photo,
-            'editor/size': self.size.value(), 'editor/delay': self.delay.value(),
-            'editor/wrap': self.wrap.isChecked(), 'editor/preview': self.preview.isChecked(),
-            'vault/restore': self.restore.isChecked(),
-        }
-        for key, value in values.items():
-            self.window.settings.setValue(key, value)
-        self.window.theme = values['theme']
-        self.window.apply_preferences()
-        super().accept()
-
-    def reject(self):
-        self.window.app.setWindowIcon(app_icon(self.window.settings.value('appearance/icon', 'Editorial')))
-        apply_theme(self.window.app, self.window.theme)
-        self.window.refresh_icons()
-        super().reject()
+    def done(self, result):
+        self.save_profile_text()
+        self.size.commit()
+        self.delay.commit()
+        self.window.settings.sync()
+        super().done(result)

@@ -40,6 +40,10 @@ class ImageCanvas(QWidget):
     def __init__(self):
         super().__init__()
         self.pixmap = QPixmap()
+        self.zoom = None
+        self.original_width = 0
+        self.offset = None
+        self.drag_position = None
         self.setMinimumSize(0, 0)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
 
@@ -47,9 +51,30 @@ class ImageCanvas(QWidget):
         available = QRectF(self.rect()).adjusted(12, 12, -12, -12)
         if self.pixmap.isNull() or available.width() <= 0 or available.height() <= 0:
             return QRectF()
-        scale = min(1.0, available.width()/self.pixmap.width(), available.height()/self.pixmap.height())
+        scale = min(1.0, available.width()/self.pixmap.width(), available.height()/self.pixmap.height()) if self.zoom is None else self.zoom * self.original_width/self.pixmap.width()
         width, height = self.pixmap.width()*scale, self.pixmap.height()*scale
-        return QRectF(available.center().x()-width/2, available.center().y()-height/2, width, height)
+        from PySide6.QtCore import QPointF
+        offset = self.offset or QPointF()
+        x = max(-max(0, (width-available.width())/2), min(max(0, (width-available.width())/2), offset.x()))
+        y = max(-max(0, (height-available.height())/2), min(max(0, (height-available.height())/2), offset.y()))
+        self.offset = QPointF(x, y)
+        return QRectF(available.center().x()-width/2+x, available.center().y()-height/2+y, width, height)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.zoom is not None:
+            self.drag_position = event.position()
+            self.setCursor(Qt.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_position is not None:
+            from PySide6.QtCore import QPointF
+            self.offset = (self.offset or QPointF()) + event.position()-self.drag_position
+            self.drag_position = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        self.drag_position = None
+        self.setCursor(Qt.OpenHandCursor if self.zoom is not None else Qt.ArrowCursor)
 
     def paintEvent(self, event):
         target = self.image_rect()
@@ -77,6 +102,16 @@ class ImagePreview(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 14)
         layout.setSpacing(12)
+        zoom_row = QHBoxLayout()
+        self.zoom_label = QLabel('Fit')
+        for label, callback in [('−', lambda: self.change_zoom(.8)), ('+', lambda: self.change_zoom(1.25)), ('Fit', lambda: self.set_zoom(None)), ('100%', lambda: self.set_zoom(1.0))]:
+            button = QPushButton(label)
+            button.setToolTip('Image zoom '+label)
+            button.clicked.connect(callback)
+            zoom_row.addWidget(button)
+        zoom_row.addStretch()
+        zoom_row.addWidget(self.zoom_label)
+        layout.addLayout(zoom_row)
         self.canvas = ImageCanvas()
         layout.addWidget(self.canvas, 1)
         footer = QHBoxLayout()
@@ -88,19 +123,41 @@ class ImagePreview(QFrame):
         footer.addWidget(self.open_button)
         layout.addLayout(footer)
 
-    def load(self, path):
-        self.clear()
-        image, original = decode_image(path, 4096)
-        self.display(path, image, original)
-
-    def display(self, path, image, original):
-        self.open_button.setEnabled(True)
-        self.path = Path(path)
-        self.canvas.pixmap = QPixmap.fromImage(image)
-        self.metadata.setText(f'{original.width():,} × {original.height():,} px  ·  Fit to view')
+    def set_zoom(self, value):
+        self.canvas.zoom = None if value is None else max(.05, min(8.0, value))
+        self.canvas.offset = None
+        self.canvas.setCursor(Qt.ArrowCursor if value is None else Qt.OpenHandCursor)
+        zoom_text = 'Fit' if value is None else f'{self.canvas.zoom:.0%}'
+        self.zoom_label.setText(zoom_text)
+        if self.path is not None:
+            status = 'Fit to view' if value is None else zoom_text
+            self.metadata.setText(f'{self.original_size.width():,} × {self.original_size.height():,} px  ·  {status}')
         self.canvas.update()
 
-    def request(self, path):
+    def change_zoom(self, factor):
+        value = self.canvas.zoom
+        if value is None:
+            target = self.canvas.image_rect()
+            value = target.width()/max(1, self.canvas.original_width)
+        self.set_zoom(value*factor)
+
+    def load(self, path, view=None):
+        self.clear()
+        image, original = decode_image(path, 4096)
+        self.display(path, image, original, view)
+
+    def display(self, path, image, original, view=None):
+        self.open_button.setEnabled(True)
+        self.path = Path(path)
+        self.original_size = original
+        self.canvas.pixmap = QPixmap.fromImage(image)
+        self.canvas.original_width = original.width()
+        zoom, offset = view or (None, None)
+        self.set_zoom(zoom)
+        self.canvas.offset = offset
+        self.canvas.update()
+
+    def request(self, path, view=None):
         """Follow keyboard selection without blocking it on image decoding."""
         self.generation += 1
         path = Path(path)
@@ -111,12 +168,12 @@ class ImagePreview(QFrame):
             self.clear()
             self.metadata.setText(str(error))
             return
-        self.pending = (self.generation, path, key)
+        self.pending = (self.generation, path, key, view)
         if key in self.cache:
             image, original = self.cache.pop(key)
             self.cache[key] = image, original
             self.pending = None
-            self.display(path, image, original)
+            self.display(path, image, original, view)
         else:
             self.path = None
             self.open_button.setEnabled(False)
@@ -126,11 +183,11 @@ class ImagePreview(QFrame):
     def start_pending(self):
         if self.job is not None or self.pending is None:
             return
-        generation, path, key = self.pending
+        generation, path, key, view = self.pending
         self.pending = None
         self.job = ImageJob(generation, path)
         self.job.signals.finished.connect(self.image_finished)
-        self.job_path, self.job_key = path, key
+        self.job_path, self.job_key, self.job_view = path, key, view
         QThreadPool.globalInstance().start(self.job)
 
     def image_finished(self, generation, result):
@@ -147,7 +204,7 @@ class ImagePreview(QFrame):
                 self.canvas.update()
                 self.metadata.setText(result)
             else:
-                self.display(path, *result)
+                self.display(path, *result, self.job_view)
         self.start_pending()
 
     def clear(self):

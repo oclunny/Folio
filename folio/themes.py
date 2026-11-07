@@ -28,7 +28,7 @@ def apply_theme(app, name):
         QWidget {{ background: {bg}; color: {text}; font-family: "Inter", "Noto Sans", sans-serif; font-size: 14px; }}
         QWidget#sidebar {{ background: {side}; border-right: 1px solid {border}; }}
         QWidget#sidebar QLabel {{ background: transparent; }}
-        QLabel#brand {{ color: {accent}; font-size: 26px; font-weight: 700; padding: 6px 0; }}
+        QLabel#brand {{ color: {accent}; font-size: 34px; font-weight: 700; padding: 6px 0; }}
         QLabel#title {{ font-size: 25px; font-weight: 600; padding: 6px 0 14px; }}
         QLabel#sectionTitle {{ font-size: 21px; font-weight: 600; }}
         QLabel#hero {{ font-size: 30px; font-weight: 600; padding: 12px; }}
@@ -36,8 +36,16 @@ def apply_theme(app, name):
         QLabel#profileName {{ font-weight: 600; }}
         QWidget#profileCard {{ background: {surface}; border: 1px solid {border}; border-radius: 12px; }}
         QWidget#profileCard QLabel {{ background: transparent; border: none; }}
-        QFrame#imagePanel {{ background: {surface}; border: 1px solid {border}; border-radius: 12px; }}
-        QFrame#imagePanel QWidget {{ background: transparent; }}
+        QFrame#imagePanel, QFrame#videoPanel {{ background: {surface}; border: 1px solid {border}; border-radius: 12px; }}
+        QFrame#imagePanel QWidget, QFrame#videoPanel QLabel, QWidget#videoCanvas {{ background: transparent; }}
+        QSlider#videoSeek {{ background: transparent; min-height: 26px; }}
+        QSlider#videoSeek::groove:horizontal {{ background: {border}; height: 6px; border-radius: 3px; }}
+        QSlider#videoSeek::sub-page:horizontal {{ background: {accent}; border-radius: 3px; }}
+        QSlider#videoSeek::handle:horizontal {{ background: {accent}; width: 14px; margin: -4px 0; border-radius: 7px; }}
+        QKeySequenceEdit {{ background: {surface}; border: 1px solid {border}; border-radius: 8px; padding: 6px; }}
+        QKeySequenceEdit QLineEdit {{ background: transparent; border: none; padding: 0; margin: 0; }}
+        QPushButton#keyReset {{ background: transparent; border: none; padding: 0; font-size: 19px; }}
+        QLabel#keybindError {{ color: {accent}; font-size: 12px; }}
         QDialog {{ background: {bg}; }}
         QCheckBox {{ spacing: 10px; padding: 8px 0; }}
         QSpinBox {{ background: {surface}; border: 1px solid {border}; border-radius: 8px; padding: 8px; }}
@@ -63,11 +71,33 @@ def apply_theme(app, name):
         QTreeWidget::item {{ border: none; padding: 0; background: transparent; }}
         QTreeWidget::item:selected, QTreeWidget::item:hover {{ background: transparent; }}
         QTreeWidget::branch, QTreeWidget::branch:selected {{ background: {side}; }}
+        QTreeView#pickerFiles {{ background: {surface}; border: 1px solid {border}; border-radius: 10px; padding: 6px; outline: none; }}
+        QTreeView#pickerFiles::item {{ padding: 5px 6px; border: none; border-radius: 6px; }}
+        QDialog#filePicker QListWidget::item {{ padding: 7px 8px; margin: 1px 0; }}
+        QDialog#filePicker QLineEdit, QDialog#filePicker QComboBox {{ padding: 6px 8px; }}
+        QDialog#filePicker QPushButton#primary {{ padding: 8px 16px; }}
+        QTreeView#pickerFiles::item:selected {{ background: {accent}; color: {on_accent}; }}
+        QHeaderView::section {{ background: {surface}; color: {muted}; border: none; border-bottom: 1px solid {border}; padding: 8px; }}
+        QPushButton#pickerNavigation {{ background: transparent; border: none; padding: 0; font-size: 20px; }}
         QMenu {{ background: {surface}; border: 1px solid {border}; border-radius: 10px; padding: 6px; }}
         QMenu::item {{ padding: 8px 16px; border-radius: 6px; }}
         QMenu::item:selected {{ background: {side}; }}
         QPlainTextEdit, QTextBrowser {{ background: {surface}; border: 1px solid {border}; border-radius: 12px; padding: 24px; selection-background-color: {accent}; selection-color: {on_accent}; }}
         QPlainTextEdit {{ font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: 15px; }}
+        QTabBar#fileTabs::tab {{ background: {side}; color: {muted}; border-radius: 7px; padding: 7px 12px; margin-right: 4px; }}
+        QTabBar#fileTabs::tab:selected {{ background: {surface}; color: {text}; }}
+        QTabBar#fileTabs::tab:hover {{ color: {accent}; }}
+        QTabBar#fileTabs::tear {{ image: none; width: 0; }}
+        QScrollArea#tabViewport {{ background: {bg}; border: none; }}
+        QPushButton#tabScrollArrow {{ background: {bg}; padding: 0; border: none; border-radius: 0; font-size: 20px; }}
+        QPushButton#tabScrollArrow:hover {{ color: {accent}; }}
+        QPushButton#tabScrollArrow:disabled {{ color: {border}; }}
+        QPushButton#markdownTool {{ background: {side}; border: 1px solid transparent; border-radius: 8px; padding: 0; }}
+        QPushButton#markdownTool:hover, QPushButton#markdownTool:focus {{ background: {surface}; border-color: {border}; }}
+        QPushButton#markdownTool:pressed {{ border-color: {accent}; }}
+        QWidget#tabCloseSlot {{ background: transparent; }}
+        QPushButton#tabClose {{ background: transparent; border: none; padding: 0; color: {muted}; }}
+        QPushButton#tabClose:hover {{ background: {border}; color: {text}; border-radius: 5px; }}
         QSplitter::handle {{ background: {bg}; width: 10px; }}
         QSplitter#noteSplit::handle:horizontal {{ width: 20px; background: {bg}; }}
         QStatusBar {{ border-top: 1px solid {border}; padding: 4px 12px; }}

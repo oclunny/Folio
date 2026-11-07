@@ -133,6 +133,29 @@ class Vault:
         source.rename(target)
         return target.relative_to(self.root).as_posix()
 
+    def move_entry(self, relative, folder):
+        source = self.path(relative)
+        destination = self.path((Path(folder) / source.name).as_posix())
+        if source == self.root or destination == source or destination.is_relative_to(source):
+            raise ValueError('Choose a different destination folder.')
+        if destination.exists():
+            raise FileExistsError('An item with that name already exists.')
+        source.rename(destination)
+        return destination.relative_to(self.root).as_posix()
+
+    def import_file(self, source, folder='.'):
+        source = Path(source)
+        if not source.is_file() or source.is_symlink():
+            raise ValueError('Drop regular files; move folders within the vault.')
+        destination = self.path((Path(folder) / source.name).as_posix())
+        counter = 2
+        while destination.exists():
+            destination = self.path((Path(folder) / f'{source.stem}-{counter}{source.suffix}').as_posix())
+            counter += 1
+        with source.open('rb') as incoming, destination.open('xb') as outgoing:
+            shutil.copyfileobj(incoming, outgoing)
+        return destination.relative_to(self.root).as_posix()
+
     def attach(self, source):
         source = Path(source)
         folder = self.path('attachments')

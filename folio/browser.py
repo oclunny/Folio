@@ -1,6 +1,6 @@
 """Vault browser presentation and stable sibling sorting."""
-from PySide6.QtCore import Qt, QSize, QRectF
-from PySide6.QtGui import QPainter, QColor, QPalette, QPen
+from PySide6.QtCore import Qt, QSize, QRectF, Signal, QMimeData, QPersistentModelIndex, QUrl
+from PySide6.QtGui import QPainter, QColor, QPalette, QPen, QDrag
 from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QStyle, QTreeWidgetItem, QTreeWidget
 
 COLORS = {'Default': None, 'Amber': '#d8a657', 'Sage': '#a9b665',
@@ -37,7 +37,62 @@ class EntryDelegate(QStyledItemDelegate):
 
 
 class VaultTree(QTreeWidget):
+    dropped = Signal(object, object)
     keyboard_navigation = False
+
+    def __init__(self):
+        super().__init__()
+        self.setExpandsOnDoubleClick(False)
+        self.pressed_folder = QPersistentModelIndex()
+
+    def mousePressEvent(self, event):
+        self.pressed_folder = QPersistentModelIndex()
+        position = event.position().toPoint()
+        index = self.indexAt(position)
+        if (event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
+                and index.isValid() and self.visualRect(index).contains(position)
+                and index.data(Qt.UserRole + 1) and self.selectionModel().isSelected(index)):
+            self.pressed_folder = QPersistentModelIndex(index)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pressed = self.pressed_folder
+        self.pressed_folder = QPersistentModelIndex()
+        super().mouseReleaseEvent(event)
+        if event.button() != Qt.LeftButton or not pressed.isValid():
+            return
+        position = event.position().toPoint()
+        index = self.indexAt(position)
+        if pressed == index and self.visualRect(index).contains(position):
+            folder = self.itemFromIndex(index)
+            folder.setExpanded(not folder.isExpanded())
+
+    def startDrag(self, supported):
+        self.pressed_folder = QPersistentModelIndex()
+        import json
+        item = self.currentItem()
+        if not item or item.data(0, Qt.UserRole) == '.':
+            return
+        mime = QMimeData()
+        mime.setData('application/x-folio-entry', json.dumps([item.data(0, Qt.UserRole+3), item.data(0, Qt.UserRole)]).encode())
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.MoveAction)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat('application/x-folio-entry') or event.mimeData().hasUrls():
+            event.setDropAction(Qt.MoveAction if event.mimeData().hasFormat('application/x-folio-entry') else Qt.CopyAction)
+            event.accept()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        item = self.itemAt(event.position().toPoint())
+        self.dropped.emit(event.mimeData(), item)
+        event.setDropAction(Qt.MoveAction if event.mimeData().hasFormat('application/x-folio-entry') else Qt.CopyAction)
+        event.accept()
+
 
     def keyPressEvent(self, event):
         self.keyboard_navigation = event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown)

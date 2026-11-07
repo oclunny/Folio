@@ -50,7 +50,7 @@ class NavigationTests(unittest.TestCase):
                 QTest.keyClick(w.files, Qt.Key_Down)
                 w.close_file()
                 QTest.qWait(160)
-                self.assertIsNone(w.current)
+                self.assertEqual(w.current, '00.txt')
             finally:
                 w.close()
                 QThreadPool.globalInstance().waitForDone(3000)
@@ -93,9 +93,9 @@ class NavigationTests(unittest.TestCase):
                     QTest.keyClick(w.files, Qt.Key_Down)
                     w.close_file()
                     QTest.qWait(150)
-                    self.assertIsNone(w.current)
-                    self.assertIsNone(w.image_preview.path)
-                    self.assertTrue(w.image_preview.canvas.pixmap.isNull())
+                    self.assertEqual(w.current, '06.png')
+                    self.assertEqual(w.image_preview.path, root/'06.png')
+                    self.assertFalse(w.image_preview.canvas.pixmap.isNull())
             finally:
                 w.close()
                 QThreadPool.globalInstance().waitForDone(3000)

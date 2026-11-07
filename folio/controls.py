@@ -1,7 +1,157 @@
 """Explicitly drawn controls that remain legible across Linux styles."""
-from PySide6.QtCore import Qt, QRectF, QVariantAnimation, QEasingCurve, QEvent
+from PySide6.QtCore import Qt, QRectF, QVariantAnimation, QEasingCurve, QEvent, QObject, Signal, QTimer
 from PySide6.QtGui import QPainter, QPalette, QPen, QPainterPath, QRegion
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit, QCheckBox, QComboBox, QMenu
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit, QCheckBox, QComboBox, QMenu, QTabBar, QScrollArea, QSizePolicy
+from PySide6.QtWidgets import QAbstractButton, QAbstractItemView, QHeaderView
+
+
+class InteractiveCursor(QObject):
+    """Use a hand over clickable controls and populated rows."""
+
+    def eventFilter(self, widget, event):
+        kind = event.type()
+        if (kind == QEvent.Show and isinstance(widget, (QAbstractItemView, QTabBar))
+                and not isinstance(widget, QHeaderView)):
+            widget.setMouseTracking(True)
+        if kind not in (QEvent.Enter, QEvent.MouseMove, QEvent.Leave, QEvent.EnabledChange):
+            return False
+        if not isinstance(widget, QWidget) or isinstance(widget, Toggle):
+            return False
+
+        if isinstance(widget, (QAbstractButton, QComboBox)):
+            clickable = widget.isEnabled() and kind != QEvent.Leave
+            if kind == QEvent.EnabledChange:
+                clickable = clickable and widget.underMouse()
+        elif kind == QEvent.EnabledChange:
+            return False
+        else:
+            parent = widget.parentWidget()
+            position = event.position().toPoint() if kind != QEvent.Leave else None
+            clickable = False
+            if isinstance(widget, QTabBar):
+                index = widget.tabAt(position) if position is not None else -1
+                clickable = index >= 0 and widget.isTabEnabled(index)
+            elif isinstance(widget, QMenu):
+                action = widget.actionAt(position) if position is not None else None
+                clickable = action is not None and action.isEnabled() and not action.isSeparator()
+            elif (isinstance(parent, QAbstractItemView) and not isinstance(parent, QHeaderView)
+                    and parent.viewport() is widget):
+                if position is not None:
+                    index = parent.indexAt(position)
+                    clickable = index.isValid() and bool(index.flags() & Qt.ItemIsEnabled)
+            else:
+                return False
+
+        if clickable and widget.isEnabled():
+            if widget.cursor().shape() != Qt.PointingHandCursor:
+                widget.setCursor(Qt.PointingHandCursor)
+        elif widget.testAttribute(Qt.WA_SetCursor):
+            widget.unsetCursor()
+        return False
+
+
+class FileTabBar(QTabBar):
+    def tabSizeHint(self, index):
+        size = super().tabSizeHint(index)
+        size.setWidth(220)
+        return size
+
+
+class FileTabStrip(QWidget):
+    """Scroll a full-width tab bar without changing the selected file."""
+    def __init__(self):
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        self.area = QScrollArea()
+        self.area.setObjectName('tabViewport')
+        self.area.setFrameShape(QScrollArea.NoFrame)
+        self.area.setWidgetResizable(True)
+        self.area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.area.setHorizontalScrollBar(ScrollBar(Qt.Horizontal, self.area))
+        self.bar = FileTabBar()
+        self.bar.setUsesScrollButtons(False)
+        self.bar.setElideMode(Qt.ElideNone)
+        self.bar.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        self.area.setWidget(self.bar)
+        self.area.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        layout.addWidget(self.area, 1)
+
+        self.scroll = self.area.horizontalScrollBar()
+        self.motion = QVariantAnimation(self)
+        self.motion.setDuration(135)
+        self.motion.setEasingCurve(QEasingCurve.OutCubic)
+        self.motion.valueChanged.connect(self.scroll.setValue)
+        self.scroll.sliderPressed.connect(self.motion.stop)
+        self.arrows = []
+        for label, direction, name in [('‹', -1, 'left'), ('›', 1, 'right')]:
+            button = QPushButton(label)
+            button.setObjectName('tabScrollArrow')
+            button.setAccessibleName('Scroll tabs '+name)
+            button.setFixedSize(22, 28)
+            button.clicked.connect(lambda _, step=direction: self.glide(step * 180))
+            layout.addWidget(button)
+            self.arrows.append(button)
+        self.scroll.rangeChanged.connect(self.update_arrows)
+        self.scroll.valueChanged.connect(self.update_arrows)
+        self.update_arrows()
+        self.bar.installEventFilter(self)
+        self.area.viewport().installEventFilter(self)
+        self.reveal_timer = QTimer(self)
+        self.reveal_timer.setSingleShot(True)
+        self.reveal_timer.timeout.connect(self.reveal_current)
+        self.scroll.rangeChanged.connect(lambda *_: self.reveal_timer.start(0))
+        self.bar.currentChanged.connect(lambda _: self.queue_reveal())
+
+    def update_arrows(self, *_):
+        overflow = self.scroll.maximum() > 0
+        # Reserve space consistently while overflowing so the scroll range
+        # does not change as the two arrows become enabled or disabled.
+        for button in self.arrows:
+            button.setVisible(overflow)
+        self.arrows[0].setEnabled(self.scroll.value() > 0)
+        self.arrows[1].setEnabled(self.scroll.value() < self.scroll.maximum())
+
+    def glide(self, distance):
+        value = self.scroll.value()
+        end = self.motion.endValue() if self.motion.state() == QVariantAnimation.Running else value
+        if (end - value) * distance < 0:
+            end = value
+        self.motion.stop()
+        self.motion.setStartValue(value)
+        self.motion.setEndValue(max(0, min(self.scroll.maximum(), end + distance)))
+        self.motion.start()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Wheel and self.scroll.maximum():
+            self.reveal_timer.stop()
+            pixels = event.pixelDelta()
+            angles = event.angleDelta()
+            if not pixels.isNull():
+                self.motion.stop()
+                self.scroll.setValue(self.scroll.value() - (pixels.x() or pixels.y()))
+            elif not angles.isNull():
+                self.glide(round(-(angles.x() or angles.y()) * 96 / 120))
+            return True
+        return super().eventFilter(watched, event)
+
+    def queue_reveal(self):
+        height = self.bar.sizeHint().height() + self.scroll.sizeHint().height()
+        self.area.setFixedHeight(height)
+        self.setFixedHeight(height)
+        self.reveal_timer.start(0)
+
+    def reveal_current(self):
+        self.motion.stop()
+        rect = self.bar.tabRect(self.bar.currentIndex())
+        left = self.scroll.value()
+        width = self.area.viewport().width()
+        if rect.left() < left or rect.width() > width:
+            self.scroll.setValue(rect.left())
+        elif rect.right() >= left + width:
+            self.scroll.setValue(rect.right() - width + 1)
 
 
 class RoundedMenu(QMenu):
@@ -61,6 +211,8 @@ class OptionCombo(QComboBox):
 
 
 class Stepper(QWidget):
+    valueChanged = Signal(int)
+
     def __init__(self, minimum, maximum, value, suffix, step=1):
         super().__init__()
         self.setObjectName('stepper')
@@ -108,8 +260,11 @@ class Stepper(QWidget):
         return self._value
 
     def setValue(self, value):
+        previous = self._value
         self._value = max(self.minimum, min(self.maximum, int(value)))
         self.field.setText(f'{self._value}{self.suffix}')
+        if self._value != previous:
+            self.valueChanged.emit(self._value)
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Up, Qt.Key_Down):
@@ -122,7 +277,8 @@ class Toggle(QCheckBox):
     def __init__(self, text):
         super().__init__(text)
         self.setMinimumHeight(36)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.TabFocus)
         self.position = 0.0
         self.motion = QVariantAnimation(self)
         self.motion.setDuration(150)
@@ -145,17 +301,32 @@ class Toggle(QCheckBox):
         self.position = float(self.isChecked())
         super().showEvent(event)
 
+    def switch_rect(self):
+        return QRectF(0, (self.height()-22)/2, 38, 22)
+
     def hitButton(self, position):
-        return self.rect().contains(position)
+        return self.switch_rect().contains(position)
+
+    def mouseMoveEvent(self, event):
+        if self.hitButton(event.position()):
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.unsetCursor()
+        super().leaveEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         palette = self.palette()
-        y = (self.height()-22)/2
+        track = self.switch_rect()
+        y = track.y()
         painter.setPen(Qt.NoPen)
         painter.setBrush(palette.color(QPalette.Highlight if self.isChecked() else QPalette.Mid))
-        painter.drawRoundedRect(QRectF(0, y, 38, 22), 11, 11)
+        painter.drawRoundedRect(track, 11, 11)
         painter.setBrush(palette.color(QPalette.HighlightedText if self.isChecked() else QPalette.Text))
         painter.drawEllipse(QRectF(3 + 16*self.position, y+3, 16, 16))
         painter.setPen(palette.color(QPalette.Text))
@@ -190,6 +361,7 @@ class ScrollBar(QScrollBar):
         self.fade.valueChanged.connect(self.animate_opacity)
         parent.installEventFilter(self)
         parent.viewport().installEventFilter(self)
+        self.installEventFilter(self)
 
     def animate_opacity(self, value):
         self.opacity = float(value)

@@ -5,6 +5,8 @@ from PySide6.QtCore import Qt, QByteArray
 from PySide6.QtGui import QIcon, QPixmap, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
+VIDEO_EXTENSIONS = {'.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.mpg', '.mpeg', '.ogv', '.wmv', '.m2ts'}
+
 APP_ICONS = {'Editorial': 'folio.png', 'Charcoal tile': 'folio-charcoal.svg'}
 
 
@@ -14,8 +16,12 @@ def app_icon_name(name):
     return name if name in APP_ICONS else 'Editorial'
 
 
+def app_icon_path(name='Editorial'):
+    return Path(__file__).resolve().parent / 'assets' / APP_ICONS[app_icon_name(name)]
+
+
 def app_icon(name='Editorial'):
-    return QIcon(str(Path(__file__).resolve().parent / 'assets' / APP_ICONS[app_icon_name(name)]))
+    return QIcon(str(app_icon_path(name)))
 
 
 def file_kind(name, folder=False):
@@ -26,14 +32,25 @@ def file_kind(name, folder=False):
         'markdown': {'.md', '.markdown'}, 'text': {'.txt', '.log', '.csv'},
         'image': {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg'},
         'html': {'.html', '.htm'}, 'css': {'.css', '.scss', '.sass'},
-        'pdf': {'.pdf'}, 'code': {'.py', '.js', '.ts', '.json', '.yaml', '.toml', '.sh'},
+        'pdf': {'.pdf'}, 'video': VIDEO_EXTENSIONS, 'code': {'.py', '.js', '.ts', '.json', '.yaml', '.toml', '.sh'},
     }.items() if extension in extensions), 'file')
 
 
 @lru_cache(maxsize=64)
 def file_icon(kind, color):
     document = '<path d="M8 3h6l4 4v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M14 3v3a2 2 0 0 0 2 2h2"/>'
+    star = 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z'
     details = {
+        'format-heading': '<path d="M4 6v12m9-12v12M4 12h9m3 0a2 2 0 0 1 4 0c0 2-4 3-4 5h4"/>',
+        'format-bold': '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7m0 0h7a3.5 3.5 0 0 1 0 7H7z"/>',
+        'format-italic': '<path d="M11 5h8M5 19h8m2-14-6 14"/>',
+        'format-code': '<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14"/>',
+        'format-link': '<path d="m10 13 4-4m-6 7-1 1a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2 6a3 3 0 0 0 4 0l4-4a3 3 0 0 0-4-4l-1 1"/>',
+        'format-list': '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r=".8"/><circle cx="4" cy="12" r=".8"/><circle cx="4" cy="18" r=".8"/>',
+        'format-task': '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3 3 7-7"/>',
+        'format-quote': '<path d="M10 8H5v6h5V8zm0 6c0 2-1 3-3 4M19 8h-5v6h5V8zm0 6c0 2-1 3-3 4"/>',
+        'star': f'<path d="{star}"/>',
+        'star-filled': f'<path fill="{color}" d="{star}"/>',
         'close-vault': '<path d="M5 5h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M9 11l6 6m0-6-6 6"/>',
         'vault': '<path d="m3 7 5 4 4-7 4 7 5-4-2 12H5z M6 22h12"/>',
         'rename': '<path d="m5 16 10-10 3 3-10 10-4 1z M14 7l3 3 M4 22h16"/>',
@@ -43,6 +60,7 @@ def file_icon(kind, color):
         'folder': '<path d="M5 5h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
         'markdown': document + '<path d="M8 16v-5l3 3 3-3v5 M16 12v5m-1-1 1 1 1-1"/>',
         'text': document + '<path d="M9 12h6m-6 3h6m-6 3h4"/>',
+        'video': '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
         'image': '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-6 5 8"/>',
         'html': '<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14"/>',
         'css': '<path d="M5 3h14l-2 17-5 2-5-2z M8 8h8l-1 4H9l1 4 3 1 2-1"/>',
