@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs>
+<linearGradient id="charcoal" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#504945"/><stop offset="1" stop-color="#3c3836"/></linearGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ebdbb2" stop-opacity=".2"/><stop offset=".7" stop-opacity="0"/><stop offset="1" stop-opacity=".2"/></linearGradient>
+</defs>
+<path d="M165 12c72 0 85 15 85 87v56c0 70-13 85-85 85H91c-72 0-85-15-85-85V99c0-72 13-87 85-87Z" fill="url(#charcoal)"/>
+<g transform="translate(19 17) scale(.5677083333)" stroke="#482317" stroke-width="5" stroke-linejoin="round">
+  <path fill="#97462e" d="M112 53h133c15 0 27 12 27 27v58H149v121c0 11-9 19-20 19H92c-12 0-20-9-20-21V93c0-22 18-40 40-40Z"/>
+  <path fill="#cf754b" d="M128 76h142c13 0 24 10 24 23v62H174v128c0 12-9 21-21 21h-46c-12 0-21-10-21-22V118c0-23 19-42 42-42Z"/>
+  <path fill="#f5e5cb" d="M148 97h143c12 0 21 9 21 21v24c0 13-11 24-24 24H187v24h68c12 0 21 9 21 21v17c0 13-10 23-23 23h-66v59c0 13-11 24-24 24h-33c-13 0-23-10-23-23V139c0-23 18-42 41-42Z"/>
+</g>
+<path d="M91 12C19 12 6 27 6 99v56c0 70 13 85 85 85h74c72 0 85-15 85-85V99c0-72-13-87-85-87Zm0 4h74c68 0 80 15 80 83v56c0 66-12 81-80 81H91c-68 0-80-15-80-81V99c0-68 12-83 80-83Z" fill="url(#edge)"/>
+</svg>

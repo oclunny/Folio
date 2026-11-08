@@ -99,3 +99,40 @@ class NavigationTests(unittest.TestCase):
             finally:
                 w.close()
                 QThreadPool.globalInstance().waitForDone(3000)
+
+    def test_vault_shortcuts_toggle_folders_and_open_files_without_leaving_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tmp+'/config')
+            root = Path(tmp)/'vault'
+            folder = root/'Folder'
+            folder.mkdir(parents=True)
+            (folder/'note.txt').write_text('A note')
+            w = Window()
+            try:
+                w.load_vault(root)
+                w.show()
+                w.activateWindow()
+                self.app.processEvents()
+                tree = w.files
+                QTest.keyClick(w, Qt.Key_E, Qt.ControlModifier | Qt.ShiftModifier)
+                self.assertTrue(tree.hasFocus())
+                QTest.keyClick(tree, Qt.Key_Down)
+                QTest.keyClick(tree, Qt.Key_Return)
+                self.app.processEvents()
+                self.assertTrue(tree.currentItem().isExpanded())
+                QTest.keyClick(tree, Qt.Key_Enter, Qt.KeypadModifier)
+                self.assertFalse(tree.currentItem().isExpanded())
+                QTest.keyClick(tree, Qt.Key_Right)
+                self.app.processEvents()
+                QTest.keyClick(tree, Qt.Key_Down)
+                QTest.keyClick(tree, Qt.Key_Return)
+                self.assertEqual(w.current, 'Folder/note.txt')
+                self.assertFalse(w.navigation_timer.isActive())
+                QTest.keyClick(tree, Qt.Key_E, Qt.ControlModifier | Qt.AltModifier)
+                self.assertTrue(w.editor.hasFocus())
+                QTest.keyClick(w.editor, Qt.Key_End)
+                QTest.keyClick(w.editor, Qt.Key_Return)
+                self.assertEqual(w.editor.toPlainText(), 'A note\n')
+            finally:
+                w.close()
+                QThreadPool.globalInstance().waitForDone(3000)

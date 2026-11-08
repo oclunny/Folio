@@ -10,6 +10,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QSettings, QThreadPool
 from PySide6.QtWidgets import QApplication
 from folio.app import Window
+from folio.productivity import QuickSwitcher
 from folio.vault import Vault
 
 
@@ -57,19 +58,21 @@ class LargeVaultTests(unittest.TestCase):
         window = Window()
         self.addCleanup(window.close)
         window.load_vault(self.root)
-        window.search.setText('needle')
-        window.refresh()
+        switcher = QuickSwitcher(window)
+        self.addCleanup(switcher.reject)
+        switcher.query.setText('needle')
+        switcher.search()
         deadline = time.monotonic() + 3
-        while window.search_jobs and time.monotonic() < deadline:
+        while switcher.jobs and time.monotonic() < deadline:
             self.app.processEvents()
-        self.assertFalse(window.search_jobs)
-        self.assertEqual(window.files.topLevelItem(0).child(0).child(0).child(0).text(0), 'idea.md')
-        old_generation = window.search_generation
-        other = Path(self.temp.name) / 'other'
-        other.mkdir()
-        window.load_vault(other)
-        window.search_finished(old_generation, (['stale.md'], [], False))
-        self.assertEqual(window.files.topLevelItem(0).childCount(), 0)
+        self.assertFalse(switcher.jobs)
+        self.assertEqual(switcher.results.count(), 1)
+        self.assertIn('Projects/Deep/idea.md', switcher.results.item(0).text())
+        self.assertFalse(window.files.topLevelItem(0).child(0).isExpanded())
+        old_generation = switcher.generation
+        switcher.query.setText('different query')
+        switcher.received(old_generation, {str(self.root): (['stale.md'], [], False)})
+        self.assertEqual(switcher.results.count(), 0)
         QThreadPool.globalInstance().waitForDone(3000)
 
 

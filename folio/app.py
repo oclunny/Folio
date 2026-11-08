@@ -4,7 +4,6 @@ import logging
 import hashlib
 import json
 from pathlib import Path
-import re
 import sys
 from urllib.parse import quote, unquote
 
@@ -14,16 +13,18 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QPlainTextEdit, QTextBrowser, QSplitter,
+    QLabel, QTreeWidget, QTreeWidgetItem, QPlainTextEdit, QTextBrowser, QSplitter,
     QInputDialog, QMessageBox, QStackedWidget, QMenu, QTabBar,
 )
 from .vault import Vault
-from .search import Search, Backlinks
+from .search import Backlinks
 from .image_preview import ImagePreview
 from .video_preview import VideoPreview
-from .productivity import QuickSwitcher, format_markdown
+from .productivity import FindReplace, QuickSwitcher, format_markdown
+from .index import WIKI_LINK
 from .watch import WorkspaceWatch, signature
-from .keybinds import COMMANDS, load_bindings
+from .welcome import Welcome
+from .keybinds import BROWSER_COMMANDS, COMMANDS, load_bindings
 from .launcher import sync_launcher_icon
 from .icons import file_kind, file_icon, app_icon, VIDEO_EXTENSIONS
 from .browser import Entry, EntryDelegate, COLORS, VaultTree
@@ -31,6 +32,9 @@ from .themes import DEFAULT_THEME, apply_theme
 from .preferences import Preferences, avatar
 from .file_picker import FilePicker as QFileDialog
 from .controls import ScrollBar, RoundedMenu, FileTabStrip, InteractiveCursor
+
+
+RECENT_LIMIT = 8
 
 
 class Window(QMainWindow):
@@ -57,8 +61,6 @@ class Window(QMainWindow):
         self.navigation_timer.timeout.connect(self.open_selected_entry)
         self.backlink_generation = 0
         self.backlink_jobs = {}
-        self.search_generation = 0
-        self.search_jobs = {}
         self.expanded_paths = set()
         self.dirty = False
         self.loading = False
@@ -75,11 +77,19 @@ class Window(QMainWindow):
         callbacks = {'open_file': self.choose_file, 'open_vault': self.choose_vault,
                      'new_note': self.new_note, 'attach': self.attach, 'save': self.save,
                      'refresh': self.refresh, 'settings': self.show_settings,
-                     'quick_switcher': self.quick_switcher, 'close_file': self.close_file}
+                     'quick_switcher': self.quick_switcher, 'close_file': self.close_file,
+                     'find_replace': self.open_find_replace, 'focus_browser': self.focus_browser,
+                     'focus_editor': self.focus_editor, 'browser_activate': self.activate_browser_item,
+                     'browser_rename': self.rename_entry, 'browser_delete': self.delete_entry,
+                     'browser_menu': self.show_browser_item_menu}
         for key, (label, _) in COMMANDS.items():
             action = QAction(label, self)
             action.triggered.connect(callbacks[key])
-            self.addAction(action)
+            if key in BROWSER_COMMANDS:
+                action.setShortcutContext(Qt.WidgetShortcut)
+                action.setAutoRepeat(False)
+            else:
+                self.addAction(action)
             self.command_actions[key] = action
 
         sidebar = QWidget()
@@ -103,32 +113,44 @@ class Window(QMainWindow):
         brand_row.addWidget(brand)
         brand_row.addStretch()
         side.addLayout(brand_row)
-        self.vault_label = QLabel('Your own space for ideas')
+        self.vault_card = QWidget()
+        self.vault_card.setObjectName('activeVault')
+        vault_info = QVBoxLayout(self.vault_card)
+        vault_info.setContentsMargins(12, 8, 12, 9)
+        vault_info.setSpacing(3)
+        vault_caption = QLabel('ACTIVE VAULT')
+        vault_caption.setObjectName('activeVaultCaption')
+        vault_info.addWidget(vault_caption)
+        self.vault_label = QLabel('No vault open')
+        self.vault_label.setObjectName('activeVaultName')
+        self.vault_label.setTextFormat(Qt.PlainText)
         self.vault_label.setWordWrap(True)
-        side.addWidget(self.vault_label)
-        self.search = QLineEdit()
-        self.search.setPlaceholderText('Search notes and files…')
-        self.search_delay = QTimer(self)
-        self.search_delay.setSingleShot(True)
-        self.search_delay.setInterval(180)
-        self.search_delay.timeout.connect(self.refresh)
-        self.search.textChanged.connect(lambda: self.search_delay.start())
-        side.addWidget(self.search)
+        vault_info.addWidget(self.vault_label)
+        side.addWidget(self.vault_card)
+        self.quick_switch_button = QPushButton('Quick switcher')
+        self.quick_switch_button.setObjectName('quickSwitcherButton')
+        self.quick_switch_button.setIconSize(QSize(19, 19))
+        self.quick_switch_button.setAccessibleName('Quick switcher')
+        self.quick_switch_button.clicked.connect(self.quick_switcher)
+        side.addWidget(self.quick_switch_button)
         shortcuts = QHBoxLayout()
-        self.quick_switch_button = None
-        for label, callback in [('★ Favorites', lambda: self.reference_menu('favorites')), ('Recent', lambda: self.reference_menu('recent')), ('⌕', self.quick_switcher)]:
+        self.sidebar_icons = {}
+        for label, kind, icon in [('Favorites', 'favorites', 'star'), ('Recent', 'recent', 'recent')]:
             button = QPushButton(label)
-            button.setToolTip('Quick switcher · Ctrl+Shift+P' if label == '⌕' else label)
-            button.clicked.connect(callback)
-            if label == '⌕':
-                self.quick_switch_button = button
-            shortcuts.addWidget(button)
+            button.setIconSize(QSize(16, 16))
+            self.sidebar_icons[icon] = button
+            button.setToolTip(label)
+            button.clicked.connect(lambda checked=False, name=kind: self.reference_menu(name))
+            shortcuts.addWidget(button, 1)
         side.addLayout(shortcuts)
         organize_row = QHBoxLayout()
         organize_row.setContentsMargins(0, 0, 0, 0)
         organize_row.setSpacing(6)
         section = QLabel('VAULT')
         section.setObjectName('muted')
+        self.vault_section_icon = QLabel()
+        self.vault_section_icon.setFixedSize(16, 16)
+        organize_row.addWidget(self.vault_section_icon)
         organize_row.addWidget(section)
         create = QPushButton('+')
         create.setObjectName('vaultAction')
@@ -141,8 +163,17 @@ class Window(QMainWindow):
             create_menu.addAction(self.action_icon(label), label, callback)
         create.setMenu(create_menu)
         organize_row.addWidget(create)
+        self.vault_toggle = QPushButton()
+        self.vault_toggle.setObjectName('vaultAction')
+        self.vault_toggle.setFixedSize(28, 28)
+        self.vault_toggle.setIconSize(QSize(18, 18))
+        self.vault_toggle.clicked.connect(self.toggle_vault_roots)
+        organize_row.addWidget(self.vault_toggle)
         organize_row.addStretch()
         organize = QPushButton('Organize')
+        organize.setObjectName('organizeButton')
+        organize.setIconSize(QSize(16, 16))
+        self.sidebar_icons['sort'] = organize
         organize.setToolTip('Sort files and folders')
         sort_menu = RoundedMenu(organize)
         self.sort_mode = self.settings.value('browser/sort', 'Name A–Z')
@@ -175,6 +206,8 @@ class Window(QMainWindow):
         self.files.currentItemChanged.connect(self.select_entry)
         self.files.itemExpanded.connect(self.expand_folder)
         self.files.itemCollapsed.connect(self.collapse_folder)
+        for key in BROWSER_COMMANDS:
+            self.files.addAction(self.command_actions[key])
         side.addWidget(self.files)
         self.browser_hint = QLabel('')
         self.browser_hint.setObjectName('muted')
@@ -213,7 +246,8 @@ class Window(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(28, 22, 28, 16)
         layout.setSpacing(14)
-        self.title = QLabel('A home for your notes and files')
+        self.title = QLabel()
+        self.title.hide()
         self.title.setObjectName('title')
         title_row = QHBoxLayout()
         title_row.addWidget(self.title, 1)
@@ -231,6 +265,10 @@ class Window(QMainWindow):
         self.favorite_button.setFixedSize(30, 30)
         self.favorite_button.clicked.connect(self.toggle_current_favorite)
         self.favorite_button.hide()
+        self.find_button = QPushButton('Find')
+        self.find_button.clicked.connect(self.open_find_replace)
+        self.find_button.hide()
+        title_row.addWidget(self.find_button)
         title_row.addWidget(self.favorite_button)
         title_row.addWidget(self.close_button)
         self.tab_strip = FileTabStrip()
@@ -245,29 +283,12 @@ class Window(QMainWindow):
         layout.addWidget(self.tab_strip)
         layout.addLayout(title_row)
         self.pages = QStackedWidget()
-        welcome = QWidget()
-        intro = QVBoxLayout(welcome)
-        intro.addStretch()
-        hero = QLabel('Good ideas deserve a home.')
-        hero.setObjectName('hero')
-        hero.setAlignment(Qt.AlignCenter)
-        intro.addWidget(hero)
-        label = QLabel('A quiet space to think, write, and connect.\nKeep your notes and files together in a folder you own.')
-        label.setObjectName('welcomeText')
-        label.setAlignment(Qt.AlignCenter)
-        intro.addWidget(label)
-        button = QPushButton('Choose your vault')
-        button.setObjectName('primary')
-        button.clicked.connect(self.choose_vault)
-        intro.addWidget(button, alignment=Qt.AlignCenter)
-        open_file_button = QPushButton('Open a file…')
-        open_file_button.clicked.connect(self.choose_file)
-        intro.addWidget(open_file_button, alignment=Qt.AlignCenter)
-        intro.addStretch()
-        self.pages.addWidget(welcome)
+        self.pages.addWidget(Welcome(self.choose_vault, self.choose_file))
+        self.pages.currentChanged.connect(lambda index: self.title.setVisible(index > 0))
         self.editor = QPlainTextEdit()
         self.editor.setPlaceholderText('Write something worth keeping…')
         self.editor.textChanged.connect(self.changed)
+        self.find_replace = FindReplace(self.editor)
         self.preview = QTextBrowser()
         self.preview.setOpenLinks(False)
         self.preview.anchorClicked.connect(self.open_link)
@@ -305,6 +326,7 @@ class Window(QMainWindow):
         format_layout.addStretch()
         self.format_bar.hide()
         layout.addWidget(self.format_bar)
+        layout.addWidget(self.find_replace)
         self.note_split = split
         self.pages.addWidget(split)
         self.file_preview = QTextBrowser()
@@ -348,9 +370,12 @@ class Window(QMainWindow):
         if isinstance(previous, str):
             previous = [previous]
         if self.settings.value('vault/restore', True, type=bool):
+            saved_expansions = self.settings.value('vault/expanded', {})
+            if not isinstance(saved_expansions, dict):
+                saved_expansions = {}
             for folder in previous:
                 if folder and Path(folder).is_dir():
-                    self.load_vault(folder)
+                    self.load_vault(folder, expanded=saved_expansions.get(folder))
             if active_vault in self.vaults:
                 self.activate_vault(active_vault)
                 self.reveal_entry('.')
@@ -371,10 +396,21 @@ class Window(QMainWindow):
 
     def apply_shortcuts(self):
         for key, binding in load_bindings(self.settings).items():
-            self.command_actions[key].setShortcut(QKeySequence(binding))
+            action = self.command_actions[key]
+            if key in BROWSER_COMMANDS and binding in {'Return', 'Enter', 'Num+Enter'}:
+                action.setShortcuts([QKeySequence(name) for name in ('Return', 'Enter', 'Num+Enter')])
+            else:
+                action.setShortcut(QKeySequence(binding))
         self.close_button.setToolTip('Close file' + (' · '+self.shortcut_label('close_file') if self.shortcut_label('close_file') else ''))
-        if self.quick_switch_button:
-            self.quick_switch_button.setToolTip('Quick switcher' + (' · '+self.shortcut_label('quick_switcher') if self.shortcut_label('quick_switcher') else ''))
+        shortcut = self.shortcut_label('find_replace')
+        self.find_button.setToolTip('Find and replace' + (f' · {shortcut}' if shortcut else ''))
+        shortcut = self.shortcut_label('quick_switcher')
+        self.quick_switch_button.setText('Quick switcher' + (f'\n{shortcut}' if shortcut else ''))
+        self.quick_switch_button.setToolTip('Search notes and files across your open vaults')
+
+    def open_find_replace(self):
+        if self.pages.currentWidget() == self.note_split:
+            self.find_replace.open()
 
     def quick_switcher(self):
         dialog = QuickSwitcher(self)
@@ -383,13 +419,16 @@ class Window(QMainWindow):
 
     def references(self, kind):
         try:
-            return json.loads(self.settings.value('library/'+kind, '[]'))
+            entries = json.loads(self.settings.value('library/'+kind, '[]'))
+            if not isinstance(entries, list):
+                return []
+            return entries[:RECENT_LIMIT] if kind == 'recent' else entries
         except (ValueError, TypeError):
             return []
 
     def record_recent(self, key, name):
         entries = [entry for entry in self.references('recent') if entry != [key, name]]
-        self.settings.setValue('library/recent', json.dumps([[key, name]]+entries[:29]))
+        self.settings.setValue('library/recent', json.dumps(([[key, name]] + entries)[:RECENT_LIMIT]))
 
     def open_reference(self, key, name):
         try:
@@ -400,7 +439,6 @@ class Window(QMainWindow):
                 return
             if not self.vault.path(name).is_file():
                 raise ValueError('This file no longer exists.')
-            self.search.clear()
             self.reveal_entry(name)
             self.select_file(name, asynchronous_image=True)
         except (OSError, ValueError) as error:
@@ -411,8 +449,21 @@ class Window(QMainWindow):
         entries = self.references(kind)
         if not entries:
             menu.addAction('No '+kind+' yet').setEnabled(False)
+        if kind == 'recent':
+            menu.setObjectName('recentMenu')
+            menu.setToolTipsVisible(True)
+        color = self.app.palette().color(QPalette.Text).name()
         for key, name in entries:
-            action = menu.addAction(file_icon(file_kind(name), self.app.palette().color(QPalette.Text).name()), f'{name} · {Path(key).name}')
+            path = Path(name)
+            label = f'{name} · {Path(key).name}'
+            if kind == 'recent':
+                metrics = menu.fontMetrics()
+                filename = metrics.elidedText(path.name, Qt.ElideMiddle, 200)
+                location = metrics.elidedText(str(Path(Path(key).name) / path.parent), Qt.ElideMiddle, 125)
+                label = f'{filename}  ·  {location}'
+            action = menu.addAction(file_icon(file_kind(name), color), label.replace('&', '&&'))
+            if kind == 'recent':
+                action.setToolTip(str(Path(key) / name))
             action.triggered.connect(lambda checked=False, k=key, n=name: self.open_reference(k, n))
         from PySide6.QtGui import QCursor
         menu.exec(QCursor.pos())
@@ -455,8 +506,13 @@ class Window(QMainWindow):
                 source_key, relative = json.loads(bytes(mime.data('application/x-folio-entry')))
                 if source_key != key:
                     raise ValueError('Move entries within a vault. To copy a file between vaults, drag it from your file manager.')
+                expected = (Path(folder) / Path(relative).name).as_posix()
+                if relative == expected or expected.startswith(relative + '/'):
+                    raise ValueError('Choose a different destination folder.')
+                updates = list(self.vault.wiki_link_updates(relative, expected))
                 target = self.vault.move_entry(relative, folder)
                 self.relocate_references(key, relative, target)
+                self.offer_link_updates(updates)
             else:
                 for url in mime.urls():
                     if not url.isLocalFile():
@@ -491,6 +547,22 @@ class Window(QMainWindow):
         expanded = self.expansions[key]
         self.expansions[key] = {renamed(name) for name in expanded}
         self.expanded_paths = self.expansions[str(self.vault.root)]
+
+    def offer_link_updates(self, updates):
+        rewritten = False
+        if updates and QMessageBox.question(
+                self, 'Update wiki links?',
+                f'Update wiki links in {len(updates)} note(s) to keep them pointing to the same files?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+            failed = self.vault.apply_wiki_link_updates(updates)
+            rewritten = any(name == self.current and name not in failed for name, _, _ in updates)
+            if failed:
+                self.error('These notes could not be updated:\n' + '\n'.join(failed))
+        if self.current and self.document_vault == self.vault and self.current.lower().endswith('.md'):
+            if rewritten:
+                self.workspace_watch.changed()
+            else:
+                self.refresh_backlinks()
 
     def show_settings(self):
         dialog = Preferences(self)
@@ -570,8 +642,9 @@ class Window(QMainWindow):
     def remember_vaults(self):
         self.settings.setValue('vaults', list(self.vaults))
         self.settings.setValue('vault', str(self.vault.root) if self.vault else '')
-        self.vault_label.setText(self.vault.root.name if self.vault else 'Your own space for ideas')
-        self.vault_label.setToolTip(str(self.vault.root) if self.vault else '')
+        self.vault_label.setText((self.vault.root.name or str(self.vault.root)) if self.vault else 'No vault open')
+        self.vault_card.setToolTip(str(self.vault.root) if self.vault else '')
+        self.vault_label.setAccessibleName(f'Active vault: {self.vault_label.text()}')
 
     def activate_vault(self, key):
         if key in self.vaults and self.vault is not self.vaults[key]:
@@ -579,17 +652,15 @@ class Window(QMainWindow):
             self.expanded_paths = self.expansions[key]
             self.remember_vaults()
 
-    def load_vault(self, folder):
+    def load_vault(self, folder, *, expanded=None):
         try:
             candidate = Vault(folder)
             key = str(candidate.root)
             if key not in self.vaults:
                 self.vaults[key] = candidate
-                self.expansions[key] = {'.'}
+                self.expansions[key] = ({name for name in expanded if isinstance(name, str)}
+                                        if isinstance(expanded, list) else {'.'})
             self.activate_vault(key)
-            self.search.blockSignals(True)
-            self.search.clear()
-            self.search.blockSignals(False)
             self.refresh()
             self.reveal_entry('.')
         except (OSError, ValueError) as error:
@@ -616,22 +687,10 @@ class Window(QMainWindow):
         self.refresh()
 
     def refresh(self, *_):
-        self.search_delay.stop()
-        self.search_generation += 1
-        for job in self.search_jobs.values():
-            job.cancelled.set()
         if not self.vaults:
             self.files.clear()
             self.browser_hint.hide()
-            return
-        query = self.search.text().strip().casefold()
-        if query:
-            self.browser_hint.setText('Searching…')
-            self.browser_hint.show()
-            job = Search(self.search_generation, list(self.vaults.values()), query)
-            job.signals.finished.connect(self.search_finished)
-            self.search_jobs[self.search_generation] = job
-            QThreadPool.globalInstance().start(job)
+            self.update_vault_toggle()
             return
         snapshots = {}
         for key, vault in self.vaults.items():
@@ -653,17 +712,9 @@ class Window(QMainWindow):
                     limited = True
                     break
             snapshots[key] = names, directories, limited
-        self.populate_workspace(snapshots, False)
+        self.populate_workspace(snapshots)
 
-    def search_finished(self, generation, result):
-        self.search_jobs.pop(generation, None)
-        if generation != self.search_generation:
-            return
-        if not isinstance(result, dict):
-            result = {str(self.vault.root): result} if self.vault else {}
-        self.populate_workspace(result, True)
-
-    def populate_workspace(self, snapshots, searching):
+    def populate_workspace(self, snapshots):
         scrollbar = self.files.verticalScrollBar()
         scroll_position = scrollbar.value()
         selected = self.files.currentItem()
@@ -682,14 +733,11 @@ class Window(QMainWindow):
                 root.setData(0, Qt.UserRole, '.')
                 root.setData(0, Qt.UserRole + 1, True)
                 root.setData(0, Qt.UserRole + 3, key)
-                root.setExpanded(searching or '.' in expanded)
+                root.setExpanded('.' in expanded)
                 if selection == (key, '.'):
                     restored_selection = root
                 folders = {'.': root}
-                ancestors = set(directories)
-                for name in [*names, *directories]:
-                    ancestors.update(parent.as_posix() for parent in Path(name).parents if parent != Path('.'))
-                for name in sorted(ancestors, key=lambda n: (n.count('/'), n.casefold())):
+                for name in sorted(directories, key=lambda n: (n.count('/'), n.casefold())):
                     item = Entry(folders[Path(name).parent.as_posix()], [Path(name).name])
                     item.setData(0, Qt.UserRole, name)
                     item.setData(0, Qt.UserRole + 1, True)
@@ -698,8 +746,8 @@ class Window(QMainWindow):
                     folders[name] = item
                     if selection == (key, name):
                         restored_selection = item
-                    item.setExpanded(searching or name in expanded)
-                    if not searching and name not in expanded:
+                    item.setExpanded(name in expanded)
+                    if name not in expanded:
                         item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
                 for name in names:
                     item = Entry(folders[Path(name).parent.as_posix()], [Path(name).name])
@@ -713,24 +761,43 @@ class Window(QMainWindow):
                 self.files.setCurrentItem(restored_selection)
             self.refresh_icons()
             self.workspace_watch.sync()
-            self.browser_hint.setText('Showing a limited set. Open a smaller folder as your vault to see more.' if limited else '')
+            self.browser_hint.setText('Showing a limited set. Open a smaller folder as your vault to see more.')
             self.browser_hint.setVisible(limited)
-            if not searching:
-                # Rebuilding and reselecting the tree can scroll the selected
-                # file into view. Put the viewport back after layout settles.
-                self.files.doItemsLayout()
-                scrollbar.setValue(scroll_position)
+            # Reselecting the current file can scroll the rebuilt tree.
+            self.files.doItemsLayout()
+            scrollbar.setValue(scroll_position)
         finally:
             self.files.blockSignals(False)
 
     def expand_folder(self, item):
-        if not self.search.text().strip():
-            self.expansions[item.data(0, Qt.UserRole + 3)].add(item.data(0, Qt.UserRole))
-            QTimer.singleShot(0, self.refresh)
+        self.expansions[item.data(0, Qt.UserRole + 3)].add(item.data(0, Qt.UserRole))
+        self.update_vault_toggle()
+        QTimer.singleShot(0, self.refresh)
 
     def collapse_folder(self, item):
-        if not self.search.text().strip():
-            self.expansions[item.data(0, Qt.UserRole + 3)].discard(item.data(0, Qt.UserRole))
+        self.expansions[item.data(0, Qt.UserRole + 3)].discard(item.data(0, Qt.UserRole))
+        self.update_vault_toggle()
+
+    def all_vault_roots_expanded(self):
+        return bool(self.expansions) and all('.' in folders for folders in self.expansions.values())
+
+    def toggle_vault_roots(self):
+        collapse = self.all_vault_roots_expanded()
+        for folders in self.expansions.values():
+            if collapse:
+                folders.discard('.')
+            else:
+                folders.add('.')
+        self.refresh()
+
+    def update_vault_toggle(self):
+        collapse = self.all_vault_roots_expanded()
+        label = 'Collapse all vaults' if collapse else 'Expand all vaults'
+        icon = 'collapse-vaults' if collapse else 'expand-vaults'
+        self.vault_toggle.setEnabled(bool(self.vaults))
+        self.vault_toggle.setToolTip(label)
+        self.vault_toggle.setAccessibleName(label)
+        self.vault_toggle.setIcon(file_icon(icon, self.app.palette().color(QPalette.Text).name()))
 
     def set_sort(self, mode):
         self.sort_mode = mode
@@ -852,13 +919,20 @@ class Window(QMainWindow):
 
     def refresh_icons(self):
         self.update_favorite_button()
+        self.update_vault_toggle()
         for index in range(self.tabs.count()):
             self.update_tab_label(index, self.tabs.tabData(index))
         for action in self.create_menu.actions():
             action.setIcon(self.action_icon(action.text()))
-        self.profile_settings_button.setIcon(file_icon('settings', self.app.palette().color(QPalette.Text).name()))
-        self.files.setPalette(self.app.palette())
-        color = self.app.palette().color(QPalette.Text).name()
+        palette = self.app.palette()
+        color = palette.color(QPalette.Text).name()
+        self.profile_settings_button.setIcon(file_icon('settings', color))
+        self.files.setPalette(palette)
+        for kind, button in self.sidebar_icons.items():
+            button.setIcon(file_icon(kind, color))
+        vault_icon = file_icon('vault', palette.color(QPalette.PlaceholderText).name())
+        self.vault_section_icon.setPixmap(vault_icon.pixmap(QSize(16, 16), self.devicePixelRatioF()))
+        self.quick_switch_button.setIcon(file_icon('search', palette.color(QPalette.HighlightedText).name()))
         for command, tool in self.format_tools.items():
             tool.setIcon(file_icon('format-'+command, color))
         def visit(parent):
@@ -885,11 +959,42 @@ class Window(QMainWindow):
             else:
                 self.select_file(item.data(0, Qt.UserRole))
 
+    def focus_browser(self):
+        self.files.setFocus()
+        if self.files.currentItem() is None and self.files.topLevelItemCount():
+            self.files.setCurrentItem(self.files.topLevelItem(0))
+
+    def focus_editor(self):
+        if self.pages.currentWidget() == self.note_split:
+            self.editor.setFocus()
+
+    def activate_browser_item(self):
+        item = self.files.currentItem()
+        if item and item.data(0, Qt.UserRole + 1):
+            item.setExpanded(not item.isExpanded())
+        else:
+            self.open_selected_entry()
+
+    def show_browser_item_menu(self):
+        item = self.files.currentItem()
+        if item:
+            self.files.scrollToItem(item)
+            self.folder_menu(self.files.visualItemRect(item).center())
+
     def open_selected_entry(self):
         item = self.files.currentItem()
         if item and not item.data(0, Qt.UserRole + 1):
             self.activate_vault(item.data(0, Qt.UserRole + 3))
             self.select_file(item.data(0, Qt.UserRole))
+
+    def refresh_backlinks(self):
+        self.backlink_generation += 1
+        for job in self.backlink_jobs.values():
+            job.cancelled.set()
+        job = Backlinks(self.backlink_generation, self.document_vault, self.current)
+        job.signals.finished.connect(self.backlinks_finished)
+        self.backlink_jobs[self.backlink_generation] = job
+        QThreadPool.globalInstance().start(job)
 
     def backlinks_finished(self, generation, links):
         self.backlink_jobs.pop(generation, None)
@@ -990,9 +1095,9 @@ class Window(QMainWindow):
         if self.tabs.count():
             active = session.get('active', [])
             index = self.tab_index(tuple(active)) if isinstance(active, list) else -1
-            self.activate_tab(max(index, 0))
+            self.activate_tab(max(index, 0), reveal=False)
 
-    def activate_tab(self, index):
+    def activate_tab(self, index, *, reveal=True):
         while index >= 0:
             key = tuple(self.tabs.tabData(index))
             vault = self.vaults.get(key[0])
@@ -1003,7 +1108,7 @@ class Window(QMainWindow):
             if available:
                 self.activate_vault(key[0])
                 self.select_file(key[1], asynchronous_image=True)
-                if self.active_tab_key() == key:
+                if reveal and self.active_tab_key() == key:
                     with QSignalBlocker(self.files):
                         self.reveal_entry(key[1])
                 break
@@ -1095,6 +1200,8 @@ class Window(QMainWindow):
             return
         self.remember_tab_position()
         self.backlink_generation += 1
+        for job in self.backlink_jobs.values():
+            job.cancelled.set()
         try:
             path = self.vault.path(name)
             if not path.is_file():
@@ -1108,6 +1215,8 @@ class Window(QMainWindow):
             elif plain_preview:
                 text = path.read_text(encoding='utf-8')[:500000]
             self.document_vault = self.vault
+            if not editable:
+                self.find_replace.hide()
             if self.video_preview is not None and suffix not in VIDEO_EXTENSIONS:
                 self.video_preview.suspend()
             if path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}:
@@ -1120,11 +1229,8 @@ class Window(QMainWindow):
                 self.pages.setCurrentIndex(1)
                 self.render_note()
                 self.backlinks.clear()
-                if name.endswith('.md'):
-                    job = Backlinks(self.backlink_generation, self.document_vault, name)
-                    job.signals.finished.connect(self.backlinks_finished)
-                    self.backlink_jobs[self.backlink_generation] = job
-                    QThreadPool.globalInstance().start(job)
+                if suffix == '.md':
+                    self.refresh_backlinks()
             else:
                 self.current = name
                 self.pages.setCurrentIndex(2)
@@ -1161,7 +1267,8 @@ class Window(QMainWindow):
             self.document_signature = signature(path)
             self.external_conflict = False
             self.workspace_watch.sync()
-            self.format_bar.setVisible(path.suffix.lower() == '.md')
+            self.format_bar.setVisible(suffix == '.md')
+            self.find_button.setVisible(editable)
             self.record_recent(str(self.document_vault.root), name)
             self.favorite_button.show()
             self.update_favorite_button()
@@ -1180,13 +1287,22 @@ class Window(QMainWindow):
         self.dirty = True
         self.statusBar().showMessage('Unsaved changes…')
         self.preview_timer.start()
-        self.timer.start()
+        if not self.external_conflict:
+            self.timer.start()
 
     def render_note(self):
         self.preview_timer.stop()
-        text = re.sub(r'\[\[([^\]]+)\]\]', lambda m: '[' + m[1].replace(']', '') + '](folio:' + quote(m[1], safe='') + ')', self.editor.toPlainText())
+        def render_link(match):
+            link = match['link']
+            if link is None:
+                return match[0]
+            target, _, alias = link.partition('|')
+            label = html.escape(alias.strip() or target.strip()).replace('[', '&#91;')
+            return f'[{label}](folio:{quote(target.strip(), safe="")})'
+
+        text = WIKI_LINK.sub(render_link, self.editor.toPlainText())
         self.preview.document().setBaseUrl(QUrl.fromLocalFile(str(self.document_vault.root) + '/'))
-        if self.current and self.current.endswith('.md'):
+        if self.current and self.current.lower().endswith('.md'):
             self.preview.setMarkdown(text)
         else:
             self.preview.setPlainText(self.editor.toPlainText())
@@ -1197,23 +1313,39 @@ class Window(QMainWindow):
             return True
         try:
             path = self.document_vault.path(self.current)
-            if signature(path) != self.document_signature:
-                answer = QMessageBox.question(self, 'File changed outside Folio',
-                    'This file changed or was removed outside Folio. Save your version?\nYes: overwrite with your edits. No: reload the disk version. Cancel: keep editing.',
-                    QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Cancel)
-                if answer == QMessageBox.Cancel:
+            disk_signature = signature(path)
+            if disk_signature != self.document_signature:
+                self.external_conflict = True
+                answer = self.conflict_choice()
+                if answer == 'cancel':
                     return False
-                if answer == QMessageBox.No:
-                    self.dirty = False
-                    if path.exists():
+                if answer in {'reload', 'copy'}:
+                    copy = None
+                    if answer == 'copy':
+                        copy = self.document_vault.save_copy(self.current, self.editor.toPlainText())
+                    current_signature = signature(path)
+                    if current_signature is not None:
+                        text = self.document_vault.read(self.current)
+                        if signature(path) != current_signature:
+                            self.statusBar().showMessage('The disk version changed again. Save to review the conflict.')
+                            return False
                         self.loading = True
-                        self.editor.setPlainText(path.read_text(encoding='utf-8'))
+                        self.editor.setPlainText(text)
                         self.loading = False
                         self.render_note()
-                        self.document_signature = signature(path)
+                        self.document_signature = current_signature
+                        self.title.setText(path.name)
+                        self.dirty = self.external_conflict = False
                     else:
+                        self.dirty = self.external_conflict = False
                         self.close_file(show_next=False)
+                    if copy:
+                        self.refresh()
+                        self.statusBar().showMessage(f'Saved your edits to {copy}')
                     return True
+                if signature(path) != disk_signature:
+                    self.statusBar().showMessage('The disk version changed again. Save to review the conflict.')
+                    return False
             self.document_vault.save(self.current, self.editor.toPlainText())
             self.document_signature = signature(path)
             self.external_conflict = False
@@ -1226,11 +1358,25 @@ class Window(QMainWindow):
             self.error(error)
             return False
 
+    def conflict_choice(self):
+        dialog = QMessageBox(QMessageBox.Warning, 'File changed outside Folio',
+                             'Keep both versions, overwrite the disk version, or reload it.', parent=self)
+        copy = dialog.addButton('Save a copy', QMessageBox.AcceptRole)
+        overwrite = dialog.addButton('Overwrite', QMessageBox.DestructiveRole)
+        reload = dialog.addButton('Reload from disk', QMessageBox.DestructiveRole)
+        cancel = dialog.addButton(QMessageBox.Cancel)
+        dialog.setDefaultButton(copy)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return {copy: 'copy', overwrite: 'overwrite', reload: 'reload'}.get(dialog.clickedButton(), 'cancel')
+
     def close_file(self, *, show_next=True):
         self.navigation_timer.stop()
         self.backlink_generation += 1
         if not self.save():
             return False
+        for job in self.backlink_jobs.values():
+            job.cancelled.set()
         key = self.active_tab_key()
         if key:
             self.remove_tabs(*key)
@@ -1247,11 +1393,13 @@ class Window(QMainWindow):
             self.video_preview.clear()
         self.pdf_document.close()
         self.pages.setCurrentIndex(0)
-        self.title.setText('A home for your notes and files')
+        self.title.clear()
         self.backlinks.clear()
         self.close_button.hide()
         self.favorite_button.hide()
         self.format_bar.hide()
+        self.find_replace.hide()
+        self.find_button.hide()
         self.workspace_watch.sync()
         if show_next and self.tabs.count():
             self.activate_tab(self.tabs.currentIndex())
@@ -1266,11 +1414,10 @@ class Window(QMainWindow):
         return '.'
 
     def reveal_entry(self, name):
-        if not self.search.text().strip():
-            ancestors = {parent.as_posix() for parent in Path(name).parents}
-            if not ancestors.issubset(self.expanded_paths):
-                self.expanded_paths.update(ancestors)
-                self.refresh()
+        ancestors = {parent.as_posix() for parent in Path(name).parents}
+        if not ancestors.issubset(self.expanded_paths):
+            self.expanded_paths.update(ancestors)
+            self.refresh()
         def visit(parent):
             for i in range(parent.childCount()):
                 item = parent.child(i)
@@ -1308,7 +1455,6 @@ class Window(QMainWindow):
                 if not directory and not Path(name).suffix:
                     name += '.txt'
                 relative = self.vault.create_entry(name, folder, directory)
-                self.search.clear()
                 self.refresh()
                 self.reveal_entry(relative)
             except (OSError, ValueError) as error:
@@ -1316,14 +1462,17 @@ class Window(QMainWindow):
 
     def rename_entry(self):
         item = self.files.currentItem()
-        if not item or not self.save():
+        if not item or item.data(0, Qt.UserRole) == '.' or not self.save():
             return
         relative = item.data(0, Qt.UserRole)
-        name, ok = QInputDialog.getText(self, 'Rename', 'New name (existing note links are not rewritten):', text=Path(relative).name)
+        name, ok = QInputDialog.getText(self, 'Rename', 'New name:', text=Path(relative).name)
         if ok and name != Path(relative).name:
             try:
+                expected = (Path(relative).parent / name.strip()).as_posix()
+                updates = list(self.vault.wiki_link_updates(relative, expected))
                 target = self.vault.rename(relative, name)
                 self.relocate_references(str(self.vault.root), relative, target)
+                self.offer_link_updates(updates)
                 self.refresh()
                 self.reveal_entry(target)
             except (OSError, ValueError) as error:
@@ -1338,7 +1487,6 @@ class Window(QMainWindow):
         if accepted:
             try:
                 name = self.vault.create_note(title, self.selected_folder())
-                self.search.clear()
                 self.refresh()
                 self.reveal_entry(name)
                 self.select_file(name)
@@ -1352,7 +1500,7 @@ class Window(QMainWindow):
         if source:
             try:
                 name = self.vault.attach(source)
-                if self.document_vault == self.vault and self.current and self.current.endswith('.md'):
+                if self.document_vault == self.vault and self.current and self.current.lower().endswith('.md'):
                     prefix = '!' if Path(name).suffix.lower() in {'.png', '.jpg', '.jpeg', '.gif', '.webp'} else ''
                     self.editor.insertPlainText(f'\n{prefix}[{Path(name).name}]({quote(name)})\n')
                 self.refresh()
@@ -1364,9 +1512,15 @@ class Window(QMainWindow):
             self.activate_vault(str(self.document_vault.root))
         if url.scheme() == 'folio':
             title = unquote(url.toString()[6:])
-            name = self.vault.resolve_link(title)
-            if name:
-                self.select_file(name)
+            matches = self.vault.link_candidates(title, self.current)
+            if len(matches) == 1:
+                self.select_file(matches[0])
+            elif matches:
+                name, accepted = QInputDialog.getItem(
+                    self, 'Choose linked note', f'Multiple notes match “{title}”. Choose a path:',
+                    matches, editable=False)
+                if accepted:
+                    self.select_file(name)
             else:
                 self.statusBar().showMessage(f'No note named “{title}”. Use New note to create it.')
         elif url.isLocalFile() or not url.scheme():
@@ -1385,6 +1539,9 @@ class Window(QMainWindow):
     def closeEvent(self, event):
         if self.save():
             self.save_session()
+            self.settings.setValue('vault/expanded', {
+                key: sorted(folders) for key, folders in self.expansions.items()
+            })
             self.settings.sync()
             self.workspace_watch.timer.stop()
             self.workspace_watch.watcher.blockSignals(True)
@@ -1393,8 +1550,7 @@ class Window(QMainWindow):
                 self.video_preview.clear()
             self.navigation_timer.stop()
             self.backlink_generation += 1
-            self.search_generation += 1
-            for job in self.search_jobs.values():
+            for job in self.backlink_jobs.values():
                 job.cancelled.set()
             event.accept()
         else:

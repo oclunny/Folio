@@ -1,13 +1,19 @@
 """Local profile and preferences dialog."""
-from PySide6.QtCore import Qt, QByteArray, QBuffer, QIODevice
-from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor, QImageReader
+from PySide6.QtCore import Qt, QByteArray, QBuffer, QIODevice, QSize
+from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor, QImageReader, QIcon, QPalette
 from PySide6.QtWidgets import (QDialog, QWidget, QHBoxLayout, QVBoxLayout, QLabel,
-    QListWidget, QStackedWidget, QLineEdit, QPushButton, QFormLayout, QMessageBox)
+    QListWidget, QListWidgetItem, QStackedWidget, QLineEdit, QPushButton, QFormLayout, QMessageBox)
 from .themes import THEMES, apply_theme
 from .file_picker import FilePicker as QFileDialog
 from .keybinds import KeybindPanel, load_bindings
 from .controls import Stepper, Toggle, OptionCombo
-from .icons import APP_ICONS, app_icon, app_icon_name
+from .icons import APP_ICONS, app_icon, app_icon_name, file_icon
+
+THEME_ICONS = {
+    'Gruvbox': 'vinyl', 'Midnight': 'stars', 'Paper': 'file', 'Nord': 'snowflake',
+    'Catppuccin': 'coffee', 'Solarized': 'sunrise', 'Tokyo Night': 'skyline', 'Ember': 'flame',
+}
+VARIANT_ICONS = {'Light': 'sun', 'Dark': 'moon'}
 
 
 def avatar(data, name, size=48):
@@ -57,9 +63,15 @@ class Preferences(QDialog):
         root.addLayout(body, 1)
         nav = QListWidget()
         self.navigation = nav
-        nav.setFixedWidth(155)
+        nav.setFixedWidth(202)
+        nav.setIconSize(QSize(18, 18))
         nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        nav.addItems(['Profile', 'Appearance', 'Editor', 'Vault & privacy', 'Keyboard shortcuts'])
+        for label, kind in [('Profile', 'profile'), ('Appearance', 'appearance'),
+                            ('Editor', 'rename'), ('Vault & privacy', 'vault'),
+                            ('Keyboard shortcuts', 'keyboard')]:
+            item = QListWidgetItem(label, nav)
+            item.setData(Qt.UserRole, kind)
+        self.update_navigation_icons()
         body.addWidget(nav)
         pages = QStackedWidget()
         body.addWidget(pages, 1)
@@ -112,19 +124,28 @@ class Preferences(QDialog):
         profile.addStretch()
         self.update_photo()
 
-        appearance = page('Set the mood', 'Choose a palette and app icon.')
-        self.theme = OptionCombo()
+        appearance = page('Set the mood', 'Choose a color theme, a light or dark variant, and an app icon.')
+        self.theme = OptionCombo(swap_selected=True)
         self.theme.addItems(THEMES)
-        self.theme.setCurrentText(window.theme)
+        self.variant = OptionCombo(swap_selected=True)
+        family, variant = window.theme.rsplit(' ', 1)
+        self.variant.addItems(['Light', 'Dark'])
+        self.theme.setCurrentText(family)
+        self.variant.setCurrentText(variant)
+        self.update_theme_icons()
         self.theme.currentTextChanged.connect(self.save_theme)
-        appearance.addWidget(QLabel('Color theme'))
-        appearance.addWidget(self.theme)
+        self.variant.currentTextChanged.connect(self.save_theme)
+        colors = QFormLayout()
+        colors.setVerticalSpacing(10)
+        colors.addRow('Color theme', self.theme)
+        colors.addRow('Variant', self.variant)
+        appearance.addLayout(colors)
         appearance.addWidget(QLabel('Application icon'))
         icon_row = QHBoxLayout()
         self.icon_preview = QLabel()
         self.icon_preview.setFixedSize(72, 72)
         icon_row.addWidget(self.icon_preview)
-        self.app_icon = OptionCombo()
+        self.app_icon = OptionCombo(swap_selected=True)
         for name in APP_ICONS:
             self.app_icon.addItem(app_icon(name), name)
         self.app_icon.setCurrentText(app_icon_name(settings.value('appearance/icon', 'Editorial')))
@@ -222,9 +243,31 @@ class Preferences(QDialog):
         self.window.settings.setValue(key, value)
         self.window.apply_preferences()
 
-    def save_theme(self, name):
+    def save_theme(self):
+        name = f'{self.theme.currentText()} {self.variant.currentText()}'
         self.window.theme = apply_theme(self.window.app, name)
+        self.update_navigation_icons()
+        self.update_theme_icons()
         self.save_setting('theme', self.window.theme)
+
+    def update_theme_icons(self):
+        for combo, icons in [(self.theme, THEME_ICONS), (self.variant, VARIANT_ICONS)]:
+            for index in range(combo.count()):
+                kind = icons.get(combo.itemText(index), 'appearance')
+                combo.setItemIcon(index, self.settings_icon(kind, QSize(20, 20)))
+
+    def settings_icon(self, kind, size):
+        palette = self.window.app.palette()
+        icon = QIcon(file_icon(kind, palette.color(QPalette.Text).name()))
+        selected = file_icon(kind, palette.color(QPalette.HighlightedText).name())
+        icon.addPixmap(selected.pixmap(size, 2.0), QIcon.Selected)
+        return icon
+
+    def update_navigation_icons(self):
+        size = self.navigation.iconSize()
+        for index in range(self.navigation.count()):
+            item = self.navigation.item(index)
+            item.setIcon(self.settings_icon(item.data(Qt.UserRole), size))
 
     def save_profile_text(self):
         settings = self.window.settings
@@ -286,6 +329,16 @@ class Preferences(QDialog):
         self.update_photo()
         self.save_setting('profile/photo', self.photo)
         return True
+
+    def keyPressEvent(self, event):
+        field = self.focusWidget()
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and field in (self.name, self.bio):
+            # The line edit has already handled editingFinished. Prevent the
+            # dialog from forwarding Enter to its default button.
+            field.clearFocus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def done(self, result):
         self.save_profile_text()

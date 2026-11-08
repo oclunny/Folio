@@ -1,8 +1,9 @@
 """Explicitly drawn controls that remain legible across Linux styles."""
-from PySide6.QtCore import Qt, QRectF, QVariantAnimation, QEasingCurve, QEvent, QObject, Signal, QTimer
+from PySide6.QtCore import Qt, QPoint, QRectF, QVariantAnimation, QEasingCurve, QEvent, QObject, Signal, QTimer
 from PySide6.QtGui import QPainter, QPalette, QPen, QPainterPath, QRegion
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLineEdit, QCheckBox, QComboBox, QMenu, QTabBar, QScrollArea, QSizePolicy
-from PySide6.QtWidgets import QAbstractButton, QAbstractItemView, QHeaderView
+from PySide6.QtWidgets import QAbstractButton, QAbstractItemView, QHeaderView, QListView, QListWidget, QListWidgetItem, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout
+from .themes import CONTROL_RADIUS, POPUP_RADIUS
 
 
 class InteractiveCursor(QObject):
@@ -91,6 +92,9 @@ class FileTabStrip(QWidget):
             button.setObjectName('tabScrollArrow')
             button.setAccessibleName('Scroll tabs '+name)
             button.setFixedSize(22, 28)
+            policy = button.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            button.setSizePolicy(policy)
             button.clicked.connect(lambda _, step=direction: self.glide(step * 180))
             layout.addWidget(button)
             self.arrows.append(button)
@@ -98,10 +102,10 @@ class FileTabStrip(QWidget):
         self.scroll.valueChanged.connect(self.update_arrows)
         self.update_arrows()
         self.bar.installEventFilter(self)
-        self.area.viewport().installEventFilter(self)
         self.reveal_timer = QTimer(self)
         self.reveal_timer.setSingleShot(True)
         self.reveal_timer.timeout.connect(self.reveal_current)
+        self.area.viewport().installEventFilter(self)
         self.scroll.rangeChanged.connect(lambda *_: self.reveal_timer.start(0))
         self.bar.currentChanged.connect(lambda _: self.queue_reveal())
 
@@ -125,6 +129,8 @@ class FileTabStrip(QWidget):
         self.motion.start()
 
     def eventFilter(self, watched, event):
+        if watched is self.area.viewport() and event.type() == QEvent.Resize:
+            self.reveal_timer.start(0)
         if event.type() == QEvent.Wheel and self.scroll.maximum():
             self.reveal_timer.stop()
             pixels = event.pixelDelta()
@@ -154,6 +160,13 @@ class FileTabStrip(QWidget):
             self.scroll.setValue(rect.right() - width + 1)
 
 
+def clip_popup(widget, frame=None):
+    outline = QPainterPath()
+    outline.addRoundedRect(QRectF(widget.rect()) if frame is None else frame, POPUP_RADIUS, POPUP_RADIUS)
+    # The mask also keeps corners rounded without desktop compositing.
+    widget.setMask(QRegion(outline.toFillPolygon().toPolygon()))
+
+
 class RoundedMenu(QMenu):
     """Clip the popup window itself, including its native backing surface."""
     def __init__(self, parent=None):
@@ -164,10 +177,7 @@ class RoundedMenu(QMenu):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        outline = QPainterPath()
-        outline.addRoundedRect(QRectF(self.rect()), 10, 10)
-        # The mask also keeps corners rounded without desktop compositing.
-        self.setMask(QRegion(outline.toFillPolygon().toPolygon()))
+        clip_popup(self)
 
 
 class GlyphButton(QPushButton):
@@ -190,13 +200,57 @@ class GlyphButton(QPushButton):
 
 class OptionCombo(QComboBox):
     """One field and a bare chevron, without a native dropdown button."""
+    def __init__(self, parent=None, *, swap_selected=False):
+        super().__init__(parent)
+        self.setObjectName('optionCombo')
+        self.options = OptionPopup(self) if swap_selected else None
+        if self.options:
+            return
+        view = QListView()
+        view.setObjectName('optionList')
+        view.setMouseTracking(True)
+        self.setView(view)
+        self.popup = view.window()
+        self.popup.setAttribute(Qt.WA_TranslucentBackground)
+        self.popup.setWindowFlag(Qt.FramelessWindowHint, True)
+        self.popup.setWindowFlag(Qt.NoDropShadowWindowHint, True)
+        self.popup.installEventFilter(self)
+
+    def showPopup(self):
+        if self.options:
+            self.options.open()
+        else:
+            super().showPopup()
+
+    def hidePopup(self):
+        if self.options:
+            self.options.hide()
+        super().hidePopup()
+
+    def eventFilter(self, watched, event):
+        if self.options is None and watched is self.popup and event.type() in (QEvent.Resize, QEvent.Paint):
+            # Leave transparent space inside the native popup. The compositor
+            # can still anchor the window flush to either edge of the field.
+            frame = QRectF(self.popup.rect()).adjusted(0, 6, 0, -6)
+            if event.type() == QEvent.Resize:
+                clip_popup(self.popup, frame)
+            else:
+                painter = QPainter(self.popup)
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setBrush(self.palette().color(QPalette.Base))
+                painter.setPen(self.palette().color(QPalette.Mid))
+                painter.drawRoundedRect(frame.adjusted(.5, .5, -.5, -.5), POPUP_RADIUS, POPUP_RADIUS)
+                painter.end()
+                return True
+        return super().eventFilter(watched, event)
+
     def paintEvent(self, event):
         from PySide6.QtCore import QPointF
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setBrush(self.palette().color(QPalette.Base))
         painter.setPen(QPen(self.palette().color(QPalette.Highlight if self.hasFocus() else QPalette.Mid), 1))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 8, 8)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), CONTROL_RADIUS, CONTROL_RADIUS)
         painter.setPen(self.palette().color(QPalette.Text))
         icon = self.itemIcon(self.currentIndex())
         left = 12
@@ -208,6 +262,123 @@ class OptionCombo(QComboBox):
         x, y = self.width()-19, self.height()/2
         painter.drawPolyline([QPointF(x-4, y-2), QPointF(x, y+2), QPointF(x+4, y-2)])
         painter.end()
+
+
+class SwapOptionRows(QStyledItemDelegate):
+    def __init__(self, popup):
+        super().__init__(popup.list)
+        self.popup = popup
+
+    def paint(self, painter, option, index):
+        row = index.row()
+        if row not in self.popup.swap:
+            super().paint(painter, option, index)
+            return
+        progress = self.popup.progress
+        option = QStyleOptionViewItem(option)
+        option.rect.translate(0, round(self.popup.swap[row] * progress))
+        painter.save()
+        if row == 0:
+            painter.setOpacity(1 - 0.7 * (1 - abs(2 * progress - 1)))
+        super().paint(painter, option, index)
+        painter.restore()
+
+
+class OptionPopup(QWidget):
+    """A popup with its own list, independent of the combo's saved indexes."""
+    def __init__(self, combo):
+        super().__init__(combo, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.combo = combo
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.order = []
+        self.swap = {}
+        self.progress = 0
+        self.list = QListWidget()
+        self.list.setObjectName('optionList')
+        self.list.setMouseTracking(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setItemDelegate(SwapOptionRows(self))
+        self.list.itemClicked.connect(self.choose)
+        self.list.itemActivated.connect(self.choose)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 6, 0, 6)
+        layout.addWidget(self.list)
+        self.animation = QVariantAnimation(self)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.setDuration(180)
+        self.animation.setEasingCurve(QEasingCurve.InOutCubic)
+        self.animation.valueChanged.connect(self.update_swap)
+        self.animation.finished.connect(self.finish_swap)
+
+    def open(self):
+        if self.isVisible() or self.swap or self.combo.count() == 0:
+            return
+        indexes = list(range(self.combo.count()))
+        if sorted(self.order) != indexes:
+            self.order = indexes
+        selected = self.order.index(max(0, self.combo.currentIndex()))
+        self.order[0], self.order[selected] = self.order[selected], self.order[0]
+        self.list.clear()
+        for index in self.order:
+            item = QListWidgetItem(self.combo.itemIcon(index), self.combo.itemText(index))
+            self.list.addItem(item)
+        self.list.setCurrentRow(0)
+        self.list.ensurePolished()
+        row_height = sum(self.list.sizeHintForRow(i) for i in range(self.list.count()))
+        list_margins = self.list.contentsMargins()
+        height = row_height + list_margins.top() + list_margins.bottom() + 12
+        below = self.combo.mapToGlobal(QPoint(0, self.combo.height()))
+        above = below.y() - self.combo.height()
+        screen = self.combo.screen().availableGeometry()
+        below_space = screen.bottom() + 1 - below.y()
+        above_space = above - screen.top()
+        open_above = below_space < height and above_space > below_space
+        available = above_space if open_above else below_space
+        self.resize(self.combo.width(), min(height, available))
+        self.move(below.x(), above - self.height() if open_above else below.y())
+        self.show()
+        self.list.scrollToTop()
+        self.list.setFocus()
+
+    def choose(self, item):
+        if self.swap:
+            return
+        row = self.list.row(item)
+        if row == 0:
+            self.combo.hidePopup()
+            return
+        first, last = self.list.visualItemRect(self.list.item(0)), self.list.visualItemRect(item)
+        if not self.list.viewport().rect().contains(first):
+            self.commit(row)
+            return
+        distance = last.top() - first.top()
+        self.target_row = row
+        self.list.setCurrentRow(row)
+        self.swap = {0: distance, row: -distance}
+        self.animation.start()
+
+    def update_swap(self, progress):
+        self.progress = progress
+        self.list.viewport().update()
+
+    def finish_swap(self):
+        self.swap.clear()
+        self.commit(self.target_row)
+
+    def commit(self, row):
+        self.order[0], self.order[row] = self.order[row], self.order[0]
+        self.combo.hidePopup()
+        self.combo.setCurrentIndex(self.order[0])
+        self.combo.activated.emit(self.order[0])
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setBrush(self.palette().color(QPalette.Base))
+        painter.setPen(self.palette().color(QPalette.Mid))
+        frame = QRectF(self.rect()).adjusted(.5, 6.5, -.5, -6.5)
+        painter.drawRoundedRect(frame, POPUP_RADIUS, POPUP_RADIUS)
 
 
 class Stepper(QWidget):

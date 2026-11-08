@@ -51,3 +51,43 @@ class VaultTests(unittest.TestCase):
             self.vault.create_entry('../escape')
         with self.assertRaises(ValueError):
             self.vault.rename('.', 'Other')
+
+    def test_save_preserves_mode_and_copy_preserves_both_versions(self):
+        vault = self.vault
+        vault.save('Existing.MD', 'old')
+        vault.path('Existing.MD').chmod(0o640)
+        vault.save('Existing.MD', 'disk')
+        self.assertEqual(vault.path('Existing.MD').stat().st_mode & 0o777, 0o640)
+        self.assertEqual(vault.save_copy('Existing.MD', 'first'), 'Existing (Folio copy).MD')
+        self.assertEqual(vault.save_copy('Existing.MD', 'second'), 'Existing (Folio copy 2).MD')
+        self.assertEqual(vault.read('Existing.MD'), 'disk')
+        self.assertEqual(vault.read('Existing (Folio copy).MD'), 'first')
+
+    def test_duplicate_wiki_links_and_folder_rename(self):
+        vault = self.vault
+        vault.save('Work/Idea.MD', 'work')
+        vault.save('Home/Idea.md', 'home')
+        vault.save('Work/Local.md', '[[Idea]]')
+        original = b'```\r\n[[Work/Idea]]\r\n```\r\n[[Work/Idea|Alias]] and `[[Work/Idea]]`\r\n'
+        vault.path('References.md').write_bytes(original)
+        self.assertEqual(vault.link_candidates('Idea'), ['Home/Idea.md', 'Work/Idea.MD'])
+        self.assertEqual(vault.link_candidates('Idea', 'Work/Local.md'), ['Work/Idea.MD'])
+        self.assertEqual(vault.backlinks('Work/Idea.MD'), ['References.md', 'Work/Local.md'])
+        updates = list(vault.wiki_link_updates('Work', 'Archive'))
+        vault.rename('Work', 'Archive')
+        self.assertEqual(vault.apply_wiki_link_updates(updates), [])
+        self.assertEqual(vault.path('References.md').read_bytes(),
+                         original.replace(b'[[Work/Idea|Alias]]', b'[[Archive/Idea.MD|Alias]]'))
+        self.assertEqual(vault.backlinks('Archive/Idea.MD'), ['Archive/Local.md', 'References.md'])
+
+    def test_index_searches_past_browser_cap_and_updates_changed_notes(self):
+        vault = self.vault
+        for index in range(2001):
+            vault.path(f'file-{index:04}.txt').touch()
+        vault.save('Last.MD', 'initial needle')
+        self.assertEqual(vault.scan('initial needle'), (['Last.MD'], [], False))
+        vault.save('Last.MD', 'new needle')
+        self.assertEqual(vault.scan('initial needle')[0], [])
+        self.assertEqual(vault.scan('new needle')[0], ['Last.MD'])
+        vault.path('Last.MD').unlink()
+        self.assertEqual(vault.scan('new needle')[0], [])

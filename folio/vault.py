@@ -1,10 +1,11 @@
 """Filesystem storage independent of the desktop interface."""
 from pathlib import Path
-import re
 import shutil
 import tempfile
 import os
-import time
+from itertools import islice
+from stat import S_IMODE
+from .index import VaultIndex, WikiLookup, WIKI_LINK
 
 
 class Vault:
@@ -12,6 +13,7 @@ class Vault:
         self.root = Path(folder).expanduser().resolve()
         if not self.root.is_dir():
             raise ValueError("Choose an existing folder for your vault.")
+        self.index = VaultIndex(self)
 
     def path(self, relative):
         path = (self.root / relative).resolve()
@@ -21,57 +23,22 @@ class Vault:
 
     def entries(self, folder='.', limit=2000):
         """Read one level only; never descend into caches or symlinks."""
-        result = []
+        return list(islice(self.iter_entries(folder), limit))
+
+    def iter_entries(self, folder):
         with os.scandir(self.path(folder)) as entries:
             for entry in entries:
                 if entry.name.startswith('.') or entry.is_symlink():
                     continue
                 try:
                     directory = entry.is_dir(follow_symlinks=False)
-                    if not directory and not entry.is_file(follow_symlinks=False):
-                        continue
-                    result.append(((Path(folder) / entry.name).as_posix(), directory))
-                    if len(result) >= limit:
-                        break
+                    if directory or entry.is_file(follow_symlinks=False):
+                        yield (Path(folder) / entry.name).as_posix(), directory
                 except OSError:
                     continue
-        return result
 
-    def scan(self, query='', cancelled=lambda: False, limit=5000, seconds=1.5):
-        """Bound recursive work, prune hidden/generated folders before descent."""
-        found, directories = [], set()
-        deadline = time.monotonic() + seconds
-        count = 0
-        excluded = {'node_modules', '__pycache__', 'target', 'venv', '.venv', '.git'}
-        pending = ['.']
-        while pending:
-            folder = pending.pop()
-            try:
-                entries = self.entries(folder)
-            except OSError:
-                continue
-            for name, directory in entries:
-                count += 1
-                if cancelled() or count > limit or time.monotonic() > deadline:
-                    return found, sorted(directories), True
-                if directory:
-                    if Path(name).name not in excluded:
-                        pending.append(name)
-                    if query in name.casefold():
-                        directories.add(name)
-                    continue
-                matches = query in name.casefold()
-                if not matches and name.endswith('.md'):
-                    try:
-                        with self.path(name).open(encoding='utf-8') as stream:
-                            matches = query in stream.read(256_000).casefold()
-                    except (OSError, UnicodeError):
-                        pass
-                if matches:
-                    found.append(name)
-            if len(entries) >= 2000:
-                return found, sorted(directories), True
-        return sorted(found, key=str.casefold), sorted(directories), False
+    def scan(self, query='', cancelled=lambda: False, limit=None, seconds=None):
+        return self.index.search(query, cancelled, limit=limit, seconds=seconds)
 
     def files(self):
         return self.scan(seconds=.2)[0]
@@ -79,19 +46,26 @@ class Vault:
     def read(self, relative):
         return self.path(relative).read_text(encoding='utf-8')
 
-    def save(self, relative, text):
-        path = self.path(relative)
+    def save(self, relative, text, *, exclusive=False):
+        requested = Path(relative)
+        path = self.path(requested.parent) / requested.name if exclusive else self.path(relative)
         path.parent.mkdir(parents=True, exist_ok=True)
+        mode = S_IMODE(path.stat().st_mode) if path.exists() and not exclusive else None
         # Atomic replacement keeps an interrupted save from truncating a note.
         temporary = None
         try:
-            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', newline='', dir=path.parent,
                                              prefix='.folio-', delete=False) as stream:
                 temporary = stream.name
                 stream.write(text)
                 stream.flush()
+                if mode is not None:
+                    os.fchmod(stream.fileno(), mode)
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            if exclusive:
+                os.link(temporary, path)
+            else:
+                os.replace(temporary, path)
         finally:
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)
@@ -168,33 +142,88 @@ class Vault:
         shutil.copy2(source, destination)
         return destination.relative_to(self.root).as_posix()
 
-    def resolve_link(self, title):
-        title = title.split('|', 1)[0].strip()
-        for name in self.files():
-            if name.endswith('.md') and (Path(name).stem.casefold() == title.casefold()
-                                         or name[:-3].casefold() == title.casefold()):
-                return name
-        return None
+    def save_copy(self, relative, text):
+        path = Path(relative)
+        number = 1
+        while True:
+            suffix = '' if number == 1 else f' {number}'
+            copy = path.with_name(f'{path.stem} (Folio copy{suffix}){path.suffix}').as_posix()
+            try:
+                self.save(copy, text, exclusive=True)
+                return copy
+            except FileExistsError:
+                number += 1
 
-    def backlinks(self, relative):
-        names = self.files()
-        targets = {}
-        for name in names:
-            if name.endswith('.md'):
-                targets.setdefault(Path(name).stem.casefold(), name)
-                targets.setdefault(name[:-3].casefold(), name)
-        result = []
-        deadline = time.monotonic() + .15
-        for name in names:
-            if time.monotonic() > deadline:
-                break
-            if name.endswith('.md') and name != relative:
-                try:
-                    with self.path(name).open(encoding='utf-8') as stream:
-                        text = stream.read(256_000)
-                    if any(targets.get(link.split('|', 1)[0].strip().casefold()) == relative
-                           for link in re.findall(r'\[\[([^\]]+)\]\]', text)):
-                        result.append(name)
-                except (OSError, UnicodeError):
-                    continue
-        return result
+    def link_candidates(self, title, source=None):
+        files, _, _, _ = self.index.snapshot(read_notes=False)
+        return WikiLookup(name for name in files if name.lower().endswith('.md')).candidates(title, source)
+
+    def resolve_link(self, title):
+        matches = self.link_candidates(title)
+        return matches[0] if len(matches) == 1 else None
+
+    def backlinks(self, relative, cancelled=lambda: False):
+        files, _, notes, _ = self.index.snapshot(cancelled)
+        lookup = WikiLookup(name for name in files if name.lower().endswith('.md'))
+        matches = []
+        for name, note in notes.items():
+            if cancelled():
+                return []
+            if name != relative and any(lookup.candidates(link, name) == [relative] for link in note.links):
+                matches.append(name)
+        return sorted(matches)
+
+    def wiki_link_updates(self, old, new):
+        """Plan rewrites against the paths that exist before a relocation."""
+        files, _, notes, _ = self.index.snapshot()
+        lookup = WikiLookup(name for name in files if name.lower().endswith('.md'))
+
+        def relocated(name):
+            return new + name[len(old):] if name == old or name.startswith(old + '/') else name
+
+        new_lookup = WikiLookup(path for path in map(relocated, files) if path.lower().endswith('.md'))
+        def updated_target(link, source):
+            matches = lookup.candidates(link, source)
+            if len(matches) != 1:
+                return None
+            target = relocated(matches[0])
+            if not target.lower().endswith('.md') or any(c in target for c in '|]\n'):
+                return None
+            if target == matches[0] and new_lookup.candidates(link, relocated(source)) == [target]:
+                return None
+            return './' + target if '/' not in target else target
+
+        for name, note in notes.items():
+            if not note.truncated and not any(updated_target(link, name) for link in note.links):
+                continue
+
+            def rewrite(match):
+                link = match['link']
+                target = updated_target(link, name) if link is not None else None
+                if not target:
+                    return match[0]
+                _, separator, alias = link.partition('|')
+                return f'[[{target}{separator}{alias}]]'
+
+            path = self.path(name)
+            try:
+                with path.open(encoding='utf-8', newline='') as stream:
+                    original = stream.read()
+                updated = WIKI_LINK.sub(rewrite, original)
+                if updated != original:
+                    yield relocated(name), original, updated
+            except (OSError, UnicodeError):
+                continue
+
+    def apply_wiki_link_updates(self, updates):
+        failed = []
+        for name, original, updated in updates:
+            try:
+                with self.path(name).open(encoding='utf-8', newline='') as stream:
+                    if stream.read() != original:
+                        failed.append(name)
+                        continue
+                self.save(name, updated)
+            except (OSError, ValueError, UnicodeError):
+                failed.append(name)
+        return failed

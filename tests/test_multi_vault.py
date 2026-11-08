@@ -9,6 +9,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from folio.app import Window
+from folio.productivity import QuickSwitcher
 
 
 class MultiVaultTests(unittest.TestCase):
@@ -78,11 +79,29 @@ class MultiVaultTests(unittest.TestCase):
             w.new_note()
         self.assertTrue((self.b/'New idea.md').exists())
         self.assertFalse((self.a/'New idea.md').exists())
-        w.search.setText('needle')
-        w.refresh()
-        deadline = time.monotonic()+3
-        while w.search_jobs and time.monotonic()<deadline:
+        switcher = QuickSwitcher(w)
+        self.addCleanup(switcher.reject)
+        switcher.query.setText('needle')
+        switcher.search()
+        deadline = time.monotonic() + 3
+        while switcher.jobs and time.monotonic() < deadline:
             self.app.processEvents()
-        self.assertFalse(w.search_jobs)
-        self.assertEqual(w.files.topLevelItemCount(), 2)
-        self.assertTrue(all(w.files.topLevelItem(i).childCount()==1 for i in range(2)))
+        self.assertFalse(switcher.jobs)
+        self.assertEqual(switcher.results.count(), 2)
+
+    def test_restart_keeps_vaults_collapsed_even_when_restoring_a_tab(self):
+        w = self.window
+        w.load_vault(self.b)
+        w.settings.setValue('session/restore', True)
+        for index in range(w.files.topLevelItemCount()):
+            w.files.topLevelItem(index).setExpanded(False)
+        w.close()
+
+        restored = Window()
+        self.addCleanup(restored.close)
+        self.app.processEvents()
+        self.assertEqual(restored.document_vault.root, self.a)
+        self.assertEqual(restored.current, 'note.md')
+        self.assertEqual(restored.files.topLevelItemCount(), 2)
+        for index in range(restored.files.topLevelItemCount()):
+            self.assertFalse(restored.files.topLevelItem(index).isExpanded())

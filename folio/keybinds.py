@@ -5,6 +5,14 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QKeySequenceEdit, QPushButton, QScrollArea)
 from .controls import ScrollBar
 
+BROWSER_COMMANDS = {
+    'browser_activate': ('Open or toggle selected vault item', 'Return'),
+    'browser_rename': ('Rename selected vault item', 'F2'),
+    'browser_delete': ('Trash selected vault item', 'Del'),
+    'browser_menu': ('Show vault item menu', 'Shift+F10'),
+}
+BROWSER_KEYS = {Qt.Key_Return, Qt.Key_Enter, Qt.Key_Delete}
+
 # Stable IDs keep preferences independent of display labels.
 COMMANDS = {
     'open_file': ('Open file', 'Ctrl+O'),
@@ -15,7 +23,11 @@ COMMANDS = {
     'refresh': ('Refresh', 'F5'),
     'settings': ('Settings', 'Ctrl+,'),
     'quick_switcher': ('Quick switcher', 'Ctrl+Shift+P'),
+    'find_replace': ('Find and replace', 'Ctrl+F'),
     'close_file': ('Close file', 'Ctrl+W'),
+    'focus_browser': ('Focus vault browser', 'Ctrl+Shift+E'),
+    'focus_editor': ('Focus editor', 'Ctrl+Alt+E'),
+    **BROWSER_COMMANDS,
 }
 DEFAULTS = {key: default for key, (_, default) in COMMANDS.items()}
 
@@ -37,9 +49,13 @@ def validate(bindings):
         chord = sequence[0]
         function = Qt.Key_F1 <= chord.key() <= Qt.Key_F35
         modified = bool(chord.keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-        if not function and not modified:
-            return 'Use Ctrl, Alt, or Super with a key, or use a function key.'
+        browser_key = key in BROWSER_COMMANDS and chord.key() in BROWSER_KEYS
+        if not (function or modified or browser_key):
+            return ('Use Return, Enter, Delete, a function key, or a combination with Ctrl, Alt, or Super.'
+                    if key in BROWSER_COMMANDS else 'Use Ctrl, Alt, or Super with a key, or use a function key.')
         normalized = portable(sequence)
+        if normalized in {'Return', 'Enter', 'Num+Enter'}:
+            normalized = 'Return'
         if normalized in reserved:
             return f'{normalized} is reserved for text editing.'
         if normalized in used:
@@ -50,6 +66,12 @@ def validate(bindings):
 
 def load_bindings(settings):
     bindings = {key: portable(settings.value('shortcuts/'+key, default)) for key, default in DEFAULTS.items()}
+    # A newly introduced default must not displace an existing custom shortcut.
+    saved = {key for key in bindings if settings.contains('shortcuts/' + key)}
+    used = {bindings[key] for key in saved}
+    for key, binding in bindings.items():
+        if key not in saved and binding in used:
+            bindings[key] = ''
     return DEFAULTS.copy() if validate(bindings) else bindings
 
 

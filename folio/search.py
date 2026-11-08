@@ -36,11 +36,12 @@ class Backlinks(QRunnable):
     def __init__(self, generation, vault, name):
         super().__init__()
         self.generation, self.vault, self.name = generation, vault, name
+        self.cancelled = Event()
         self.signals = SearchSignals()
 
     def run(self):
         try:
-            result = self.vault.backlinks(self.name)
+            result = self.vault.backlinks(self.name, self.cancelled.is_set)
         except (OSError, ValueError):
             result = []
         self.signals.finished.emit(self.generation, result)

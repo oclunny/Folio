@@ -89,7 +89,9 @@ class ProductivityTests(unittest.TestCase):
         mime.setData('application/x-folio-entry', json.dumps([str(self.root), 'note.md']).encode())
         folder = next(w.files.topLevelItem(0).child(i) for i in range(w.files.topLevelItem(0).childCount())
                       if w.files.topLevelItem(0).child(i).text(0)=='Folder')
-        w.drop_entries(mime, folder)
+        with patch('folio.app.QMessageBox.question', return_value=QMessageBox.Yes):
+            w.drop_entries(mime, folder)
+        self.assertEqual((self.root/'Backlink.md').read_text(), 'Read [[Folder/note.md]]')
         self.assertEqual(w.current, 'Folder/note.md')
         self.assertTrue((self.root/'Folder/note.md').exists())
         self.assertIn([str(self.root), 'Folder/note.md'], w.references('favorites'))
@@ -114,10 +116,10 @@ class ProductivityTests(unittest.TestCase):
         (self.root/'note.md').write_text('# Other editor')
         self.wait_for(lambda: w.external_conflict)
         self.assertEqual(w.editor.toPlainText(), '# My unsaved version')
-        with patch('folio.app.QMessageBox.question', return_value=QMessageBox.Cancel):
+        with patch.object(w, 'conflict_choice', return_value='cancel'):
             self.assertFalse(w.save())
         self.assertEqual((self.root/'note.md').read_text(), '# Other editor')
-        with patch('folio.app.QMessageBox.question', return_value=QMessageBox.No):
+        with patch.object(w, 'conflict_choice', return_value='reload'):
             self.assertTrue(w.save())
         self.assertEqual(w.editor.toPlainText(), '# Other editor')
 
@@ -154,3 +156,37 @@ class ProductivityTests(unittest.TestCase):
         (self.root/'note.md').unlink()
         self.wait_for(lambda: w.current is None)
         self.assertFalse((self.root/'note.md').exists())
+
+    def test_conflict_copy_keeps_disk_and_editor_versions(self):
+        w = self.window
+        w.editor.setPlainText('my version')
+        (self.root/'note.md').write_text('disk version')
+        with patch.object(w, 'conflict_choice', return_value='copy'):
+            self.assertTrue(w.save())
+        self.assertEqual(w.editor.toPlainText(), 'disk version')
+        self.assertEqual((self.root/'note.md').read_text(), 'disk version')
+        self.assertEqual((self.root/'note (Folio copy).md').read_text(), 'my version')
+
+    def test_find_replace_wraps_and_replaces_as_one_undo(self):
+        w = self.window
+        w.editor.setPlainText('😀 One two ONE')
+        w.show()
+        w.activateWindow()
+        self.app.processEvents()
+        QTest.keyClick(w.editor, Qt.Key_F, Qt.ControlModifier)
+        panel = w.find_replace
+        self.assertTrue(panel.isVisible())
+        panel.query.setText('one')
+        panel.update_count()
+        self.assertEqual(panel.count.text(), '2 matches')
+        panel.navigate(backward=True)
+        self.assertEqual(w.editor.textCursor().selectedText(), 'ONE')
+        panel.navigate()
+        self.assertEqual(w.editor.textCursor().selectedText(), 'One')
+        panel.replacement.setText('three')
+        panel.replace_all()
+        self.assertEqual(w.editor.toPlainText(), '😀 three two three')
+        w.editor.undo()
+        self.assertEqual(w.editor.toPlainText(), '😀 One two ONE')
+        QTest.keyClick(panel.query, Qt.Key_Escape)
+        self.assertFalse(panel.isVisible())

@@ -3,6 +3,8 @@ from PySide6.QtCore import Qt, QSize, QRectF, Signal, QMimeData, QPersistentMode
 from PySide6.QtGui import QPainter, QColor, QPalette, QPen, QDrag
 from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QStyle, QTreeWidgetItem, QTreeWidget
 
+from .themes import ROW_RADIUS
+
 COLORS = {'Default': None, 'Amber': '#d8a657', 'Sage': '#a9b665',
           'Blue': '#7daea3', 'Lavender': '#b4a0d8', 'Rose': '#d3869b', 'Coral': '#e78a6e'}
 
@@ -29,7 +31,7 @@ class EntryDelegate(QStyledItemDelegate):
             color.setAlpha(42 if selected else 16)
             painter.setBrush(color)
             painter.setPen(Qt.NoPen)
-            painter.drawRoundedRect(QRectF(opt.rect.adjusted(2, 3, -4, -3)), 8, 8)
+            painter.drawRoundedRect(QRectF(opt.rect.adjusted(2, 3, -4, -3)), ROW_RADIUS, ROW_RADIUS)
         painter.restore()
         opt.state &= ~(QStyle.State_Selected | QStyle.State_MouseOver | QStyle.State_HasFocus)
         opt.rect.adjust(4, 0, -8, 0)
@@ -51,7 +53,7 @@ class VaultTree(QTreeWidget):
         index = self.indexAt(position)
         if (event.button() == Qt.LeftButton and event.modifiers() == Qt.NoModifier
                 and index.isValid() and self.visualRect(index).contains(position)
-                and index.data(Qt.UserRole + 1) and self.selectionModel().isSelected(index)):
+                and index.data(Qt.UserRole + 1)):
             self.pressed_folder = QPersistentModelIndex(index)
         super().mousePressEvent(event)
 
@@ -95,7 +97,8 @@ class VaultTree(QTreeWidget):
 
 
     def keyPressEvent(self, event):
-        self.keyboard_navigation = event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown)
+        self.keyboard_navigation = event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right,
+                                                   Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown)
         try:
             super().keyPressEvent(event)
         finally:
