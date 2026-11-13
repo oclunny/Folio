@@ -7,7 +7,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 VIDEO_EXTENSIONS = {'.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.mpg', '.mpeg', '.ogv', '.wmv', '.m2ts'}
 
-APP_ICONS = {'Editorial': 'folio.png', 'Charcoal tile': 'folio-charcoal-vector.svg'}
+APP_ICONS = {'Editorial': 'folio.png', 'Charcoal tile': 'folio-charcoal-vector.svg', 'Panorama': 'folio-panorama.svg'}
 
 
 def app_icon_name(name):
